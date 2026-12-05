@@ -35,7 +35,7 @@ The Lab creates its tables on first start, so no migration step is needed. To pr
    |---|---|
    | `FAIREWALL_DATABASE_URL` | the pooled Neon string |
 
-3. Deploy. Open the production URL in a private window and check:
+3. Deploy. Open the production URL in a private window. From the product homepage, select **Open Lab** (`/lab`) and check:
    - Chapter 1 creates one receipt.
    - Chapter 2's over-cap refund is blocked and creates no receipt.
    - For Chapter 4, open **Console → Approvals & learning**, approve the held action, and check there's one delivery in Demo.

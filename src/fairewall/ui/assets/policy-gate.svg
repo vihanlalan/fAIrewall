@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 332" fill="none">
+  <title>A proposed tool call passing through a policy gate</title>
+  <defs>
+    <pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".85" fill="#686a58"/>
+    </pattern>
+    <pattern id="ribs" width="8" height="8" patternUnits="userSpaceOnUse">
+      <path d="M0 8 8 0" stroke="#ffda32" stroke-width="1" opacity=".25"/>
+    </pattern>
+    <g id="plate">
+      <path d="m0 0 78-45 8 5v134l-78 45-8-5Z" fill="#252720" stroke="currentColor"/>
+      <path d="m0 0 78-45v134L0 134Z" fill="#2b2d24" stroke="currentColor"/>
+      <path d="m7 5 64-37v116L7 121Z" stroke="currentColor" opacity=".55"/>
+      <path d="m14 27 49-28m-49 39 49-28m-49 39 49-28m-49 39 49-28m-49 39 49-28m-49 39 49-28m-49 39 49-28" stroke="currentColor" opacity=".45"/>
+    </g>
+    <path id="cross" d="M-4 0h8M0-4v8" stroke="#858677"/>
+  </defs>
+  <rect width="560" height="332" fill="#20211c"/>
+  <rect width="560" height="332" fill="url(#grid)" opacity=".64"/>
+  <g stroke="#626656" stroke-linejoin="round">
+    <path d="m27 218 153-89 177 102 79-46h92" stroke-dasharray="4 6"/>
+    <path d="m23 244 158-90 164 95 91-53h92" opacity=".5"/>
+    <path d="m55 265 126-73 150 86 122-70h75" opacity=".5"/>
+    <path d="m87 282 95-55 135 78 146-84h65" opacity=".4"/>
+  </g>
+  <g stroke="#999c86" stroke-width="1.3" stroke-linejoin="round">
+    <path d="M27 118h66l56 32 37-22M27 130h62l57 33 47-27M27 142h58l58 34 44-25"/>
+  </g>
+  <g color="#949782"><use href="#plate" x="151" y="110"/></g>
+  <path d="m182 159 50 29 37-21" stroke="#e4db83" stroke-width="2" stroke-dasharray="4 3"/>
+  <g transform="translate(238 127)" stroke="#ffda32" stroke-linejoin="round">
+    <path d="m0 0 78-45 10 6V95L10 140 0 134Z" fill="#8b7927"/>
+    <path d="m0 0 78-45v134L0 134Z" fill="#353527"/>
+    <path d="m0 0 78-45v134L0 134Z" fill="url(#ribs)"/>
+    <path d="m6 4 66-38V85L6 123Z"/>
+    <path d="m20 37 38-22v33c0 20-13 40-19 47-7-1-19-7-19-25Z" fill="#ffda32"/>
+    <path d="m28 58 8 5 16-29" stroke="#27281e" stroke-width="4"/>
+    <path d="m78-45 10 6M78 89l10 6"/>
+  </g>
+  <path d="m320 171 29 17" stroke="#ffda32" stroke-width="2" stroke-dasharray="4 3"/>
+  <g color="#a7aa94"><use href="#plate" x="347" y="143"/></g>
+  <g stroke="#ffda32" stroke-width="1.8" stroke-linejoin="round">
+    <path d="m383 185 42 24 49-28h57"/>
+    <circle cx="533" cy="181" r="3" fill="#ffda32"/>
+  </g>
+  <g stroke="#b4b6a3" stroke-width="1">
+    <path d="M57 113V77h31M279 97V49h37M478 176v-38h35"/>
+  </g>
+  <g fill="#dfdfd0" font-family="monospace" font-size="12" letter-spacing=".7">
+    <text x="34" y="68">TOOL CALL</text>
+    <text x="246" y="38" fill="#ffdf4e">POLICY GATE</text>
+    <text x="457" y="128">VERDICT</text>
+  </g>
+  <use href="#cross" x="16" y="16"/><use href="#cross" x="544" y="16"/>
+  <use href="#cross" x="16" y="316"/><use href="#cross" x="544" y="316"/>
+</svg>

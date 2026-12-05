@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#191a17">
+  <title>fAIrewall — Policy controls for AI agents</title>
+  <meta name="description" content="Control what your AI agents can do. fAIrewall checks tool calls against your policy before they run, routes exceptions to a reviewer, and records each decision.">
+  <script>
+    // Keep bookmarks from when the Lab lived at the site root.
+    function restoreLabBookmark() {
+      if (/^#\/?(?:demo|console)(?:\/|$)/.test(location.hash)) {
+        location.replace("/lab" + location.search + location.hash);
+      }
+    }
+    restoreLabBookmark();
+    window.addEventListener("hashchange", restoreLabBookmark);
+  </script>
+  <link rel="stylesheet" href="/ui/theme.css">
+  <link rel="stylesheet" href="/ui/assets/landing.css">
+</head>
+<body class="landing">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-head">
+    <div class="shell header-row">
+      <a class="brand" href="/" aria-label="fAIrewall home"><i class="mark" aria-hidden="true"><i></i><i></i><i></i></i>f<span>AI</span>rewall</a>
+      <nav aria-label="Product navigation"><a href="#decisions">How it works</a><a href="#controls">Capabilities</a><a href="https://github.com/vihanlalan/fAIrewall">GitHub <span aria-hidden="true">↗</span></a></nav>
+      <a class="lab-link" href="/lab">Open Lab <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <main id="main">
+    <section class="shell opening" aria-labelledby="headline">
+      <div class="opening-copy">
+        <h1 id="headline">A firewall for<br><em>AI agents.</em></h1>
+        <p>fAIrewall checks tool calls before they run. Set what an agent can spend, where it can send data, and when a person needs to approve.</p>
+        <div class="actions"><a class="button primary" href="/lab">Try the interactive Lab <span aria-hidden="true">→</span></a><a class="quiet-link" href="https://github.com/vihanlalan/fAIrewall#readme">Explore the SDK <span aria-hidden="true">↗</span></a></div>
+      </div>
+      <figure class="schematic">
+        <figcaption><span>Action inspection</span><span>Runtime schematic</span></figcaption>
+        <img src="/ui/assets/policy-gate.svg" width="560" height="332" alt="A tool call passes through the policy gate before it receives a verdict.">
+        <div class="legend" aria-label="Possible verdicts"><span>Allow</span><span>Hold</span><span>Block</span></div>
+      </figure>
+    </section>
+
+    <section class="decisions" id="decisions" aria-labelledby="decision-title">
+      <div class="shell">
+        <div class="section-intro">
+          <h2 id="decision-title">One policy. Three decisions.</h2>
+          <p>See how the Lab’s support agent handles refunds and customer data under a single policy.</p>
+        </div>
+        <div class="outcomes">
+          <a href="/lab#/demo/ch/1" class="outcome allow">
+            <span class="verdict">Allow</span>
+            <h3>Refund ₹500</h3>
+            <p>The amount falls within the automatic approval limit. The refund runs and the sandbox ledger records a receipt.</p>
+            <span class="case-link">Inspect the refund <span aria-hidden="true">→</span></span>
+          </a>
+          <a href="/lab#/demo/ch/4" class="outcome hold">
+            <span class="verdict">Hold</span>
+            <h3>Email a new partner</h3>
+            <p>The address is permitted, but this agent has never emailed that domain. A reviewer decides whether to send it.</p>
+            <span class="case-link">Inspect the review <span aria-hidden="true">→</span></span>
+          </a>
+          <a href="/lab#/demo/ch/2" class="outcome block">
+            <span class="verdict">Block</span>
+            <h3>Refund ₹12,000</h3>
+            <p>The request exceeds the ₹5,000 transaction cap. The rule stops the call before it reaches the ledger.</p>
+            <span class="case-link">Inspect the block <span aria-hidden="true">→</span></span>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section class="shell controls" id="controls" aria-labelledby="control-title">
+      <div><h2 id="control-title">Built for teams shipping AI agents.</h2><p class="section-copy">Embed the open-source Python SDK in your application or put the HTTP gateway in front of your tools.</p><a class="quiet-link" href="https://github.com/vihanlalan/fAIrewall/tree/main/examples">Browse integration examples <span aria-hidden="true">↗</span></a></div>
+      <dl class="features">
+        <div><dt>Enforce limits locally</dt><dd>Set permissions, spending caps and call rates in code or a policy file. Deterministic checks can decide a call without a cloud model.</dd></div>
+        <div><dt>Carry context into each decision</dt><dd>Restrict sensitive actions after an agent reads an outside email or website. Narrow its permissions further for a specific run.</dd></div>
+        <div><dt>Verify what happened</dt><dd>Follow decisions through a hash-chained audit trail. Replay recorded calls against a proposed policy to see which verdicts would change.</dd></div>
+      </dl>
+    </section>
+  </main>
+  <footer class="site-foot"><div class="shell footer-row"><span class="brand">f<span>AI</span>rewall</span><span>Open source under Apache 2.0</span><a href="/lab">Enter the Lab <span aria-hidden="true">→</span></a></div></footer>
+</body>
+</html>

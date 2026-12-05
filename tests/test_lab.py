@@ -305,7 +305,11 @@ def test_http_isolation_between_sandboxes(lab):
 def test_http_page_and_status_render(lab):
     c = TestClient(create_lab_app(lab))
     page = c.get("/")
-    assert page.status_code == 200 and "fAIrewall Lab" in page.text and "/ui/theme.css" in page.text
+    assert page.status_code == 200 and 'href="/lab"' in page.text
+    assert c.get("/ui/assets/landing.css").status_code == 200
+    assert c.get("/ui/assets/policy-gate.svg").status_code == 200
+    demo = c.get("/lab")
+    assert demo.status_code == 200 and "fAIrewall Lab" in demo.text and "/ui/theme.css" in demo.text
     assert c.get("/ui/theme.css").status_code == 200
     st = c.get("/api/status").json()
     assert st["gemini"] is None and st["model_armor"] is None and len(st["gateways"]) == 2

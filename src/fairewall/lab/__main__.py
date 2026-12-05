@@ -27,7 +27,7 @@ def main() -> None:
     import uvicorn
     from . import create_app
     app = create_app()
-    print("[fAIrewall Lab] http://%s:%d" % ("127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host, args.port))
+    print("[fAIrewall Lab] http://%s:%d/lab" % ("127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host, args.port))
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 

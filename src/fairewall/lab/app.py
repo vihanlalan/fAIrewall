@@ -18,6 +18,7 @@ from . import fixtures as fx
 from .runtime import Lab, LabError
 
 PAGE = Path(__file__).with_name("lab.html")
+HOME = Path(__file__).with_name("home.html")
 
 
 class RunIn(BaseModel):
@@ -85,6 +86,10 @@ def create_lab_app(lab: Lab) -> FastAPI:
         return resp
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def home() -> HTMLResponse:
+        return HTMLResponse(HOME.read_text(encoding="utf-8"))
+
+    @app.get("/lab", response_class=HTMLResponse, include_in_schema=False)
     def page() -> HTMLResponse:
         return HTMLResponse(PAGE.read_text(encoding="utf-8"))
 
