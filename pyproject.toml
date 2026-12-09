@@ -37,7 +37,7 @@ haptik     = ["fairewall[proxy]", "httpx>=0.27"]
 uipath     = ["fairewall[proxy]", "httpx>=0.27"]
 # Meta-extra: everything
 sdk = ["fairewall[proxy,yaml,zapier,copilot,salesforce,haptik,uipath]"]
-dev = ["fairewall[actions,anchor]", "pytest>=7.0", "fastapi>=0.110", "httpx>=0.27", "PyYAML>=6.0"]
+dev = ["fairewall[actions,anchor]", "pytest>=7.0", "fastapi>=0.110", "httpx>=0.27", "PyYAML>=6.0", "uvicorn>=0.27"]
 
 [project.scripts]
 fairewall = "fairewall.cli:main"
