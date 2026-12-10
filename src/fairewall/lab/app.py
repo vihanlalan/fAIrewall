@@ -19,6 +19,7 @@ from .runtime import Lab, LabError
 
 PAGE = Path(__file__).with_name("lab.html")
 HOME = Path(__file__).with_name("home.html")
+BANK_PAGE = Path(__file__).with_name("bankdemo.html")
 
 
 class RunIn(BaseModel):
@@ -28,6 +29,11 @@ class RunIn(BaseModel):
     text: str = Field("", max_length=4000)
     fixture: str = ""
     source: str = "recorded"
+
+
+class BankRunIn(BaseModel):
+    scenario: str = Field(..., max_length=40)
+    mode: str = Field("enforce", pattern="^(enforce|shadow)$")
 
 
 class ReviewIn(BaseModel):
@@ -92,6 +98,24 @@ def create_lab_app(lab: Lab) -> FastAPI:
     @app.get("/lab", response_class=HTMLResponse, include_in_schema=False)
     def page() -> HTMLResponse:
         return HTMLResponse(PAGE.read_text(encoding="utf-8"))
+
+    @app.get("/voice-banking", response_class=HTMLResponse, include_in_schema=False)
+    def bank_page() -> HTMLResponse:
+        return HTMLResponse(BANK_PAGE.read_text(encoding="utf-8"))
+
+    @app.get("/api/bank/scenarios")
+    def bank_scenarios() -> list:
+        from . import bankdemo
+        return [{k: s[k] for k in ("id", "title", "tag", "blurb", "heard", "risk")} for s in bankdemo.SCENARIOS]
+
+    @app.post("/api/bank/run")
+    def bank_run(body: BankRunIn) -> Dict[str, Any]:
+        # Stateless and synthetic: each call builds its own in-memory bank and firewall.
+        from . import bankdemo
+        try:
+            return bankdemo.run_scenario(body.scenario, body.mode)
+        except KeyError:
+            raise HTTPException(404, "unknown scenario")
 
     @app.get("/healthz", include_in_schema=False)
     def healthz() -> Dict[str, Any]:
