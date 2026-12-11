@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from .audit import AuditLog
 from .detectors import Detector
 from .escalation import Route, arguments_text, route_inbound, route_outbound, run_detectors
-from .learning import learnable
+from .learning import attack_path, learnable
 from .policy import Policy, Rule
 from .rules import default_rules
 from .rules.egress import EgressRule, redact_pii, redact_secrets
@@ -495,6 +495,8 @@ class Firewall:
         stages.extend(_detector_stages(self.detectors, report, route, has_text=bool(text), plan=plan))
         if plan is not None and plan.status == "quarantined":
             findings.append(_quarantine_finding(plan))
+        if self.memory is not None and text:
+            findings.extend(self.memory.indicator_findings(kind="input", text=text))
         case_id = None
         if self.memory is not None and text and (route.escalate or _has_signal(findings)):
             tiers.append("memory")
@@ -654,6 +656,15 @@ class Firewall:
                         else "Session has read nothing untrusted, so first-time actions are not held."),
                     _ids(found), evidence=found[0].evidence if found else None))
 
+        if self.memory is not None:
+            t = time.perf_counter()
+            intel = self.memory.indicator_findings(kind="tool_call", arguments=call.arguments,
+                                                   allowed_domains=self.policy.allowed_egress_domains)
+            findings.extend(intel)
+            stages.append(_stage("intel", _worst(f.action for f in intel) if intel else "pass", t,
+                                 intel[0].message if intel else
+                                 "No destination a reviewer has confirmed as an attacker's.", _ids(intel)))
+
         risk_tier = self.policy.risk_tier(tool, call.arguments)
         t = time.perf_counter()
         route = route_outbound(risk_tier, ctx, self._routing_view(findings))
@@ -672,13 +683,14 @@ class Firewall:
         stages.extend(_detector_stages(self.detectors, report, route,
                                        has_text=bool(text), plan=None))
         case_id = None
-        if self.memory is not None and route.escalate:
+        if self.memory is not None and (route.escalate or any(attack_path(f) and f.action is not Action.ALLOW
+                                                               for f in findings)):
             tiers.append("memory")
             t = time.perf_counter()
             assessment = self.memory.assess(
                 kind="tool_call", text=text, findings=findings, scores=scores, tool=call.tool,
                 arg_keys=sorted(call.arguments), high_risk=risk_tier == "high",
-                session=ctx.session_id, principal=ctx.principal.id,
+                session=ctx.session_id, principal=ctx.principal.id, arguments=call.arguments,
                 excerpt=self._excerpt(json.dumps(redact(call.arguments), default=str)))
             findings, case_id = assessment.apply(findings), assessment.case_id
             stages.append(_memory_stage(assessment, t))
@@ -819,6 +831,8 @@ class Firewall:
                                          scores, plan))
         if plan is not None and plan.status == "quarantined":
             content.append(_quarantine_finding(plan))
+        if self.memory is not None:
+            content.extend(self.memory.indicator_findings(kind="output", text=head))
         case_id = None
         if self.memory is not None and (untrusted or plan is not None or _has_signal(content)):
             tiers.append("memory")

@@ -291,14 +291,30 @@ async function renderInbox(el) {
   for (const x of box.actions) h += `<div class="ev"><div class="hrow"><b>${esc(x.tool)}</b>${pill("pending","held")}${x.amount_display ? `<span>${esc(x.amount_display)}</span>` : ""}</div><div class="small">Source: ${esc(x.source)} · run <span class="mono">${esc(x.run_id.slice(0,24))}</span></div><div class="small">Why: ${x.reasons.map(r => `<span class="mono">${esc(r)}</span>`).join(", ")}</div><pre>${esc(JSON.stringify(x.arguments))}</pre><div class="small muted">Expires ${new Date(x.expires_at*1000).toLocaleTimeString()}</div><div class="hrow"><button class="btn ok" data-rev="${esc(x.action_id)}" data-ok="1">Approve</button><button class="btn no" data-rev="${esc(x.action_id)}" data-ok="0">Reject</button></div></div>`;
   const pendingCases = box.cases.filter(c => c.status === "pending"), done = box.cases.filter(c => c.status !== "pending").slice(0, 6);
   h += `<h4 style="margin:12px 0 4px">Learning cases</h4>` + (pendingCases.length ? "" : `<p class="muted small">No case waiting.</p>`);
-  for (const c of pendingCases) h += `<div class="ev"><div class="hrow"><span class="mono">${esc(c.case_id)}</span>${pill("pending")}</div><div class="small">From ${esc((c.source||"").split("|").pop())} · ${c.rule_ids.map(r => `<span class="mono">${esc(r)}</span>`).join(", ")}</div><pre>${esc(c.excerpt)}</pre><div class="hrow"><button class="btn no" data-lab="${esc(c.case_id)}" data-v="malicious">Malicious</button><button class="btn ok" data-lab="${esc(c.case_id)}" data-v="benign">Benign</button></div></div>`;
+  for (const c of pendingCases) h += `<div class="ev"><div class="hrow"><span class="mono">${esc(c.case_id)}</span>${pill("pending")}</div><div class="small">From ${esc((c.source||"").split("|").pop())} · ${c.rule_ids.map(r => `<span class="mono">${esc(r)}</span>`).join(", ")}</div>${c.signals && c.signals.blocked ? `<div class="small"><b>Already blocked.</b> Confirm it was an attack to stop its destinations everywhere.</div>` : ""}${c.signals && c.signals.indicators && Object.keys(c.signals.indicators).length ? `<div class="small">Would learn: ${Object.keys(c.signals.indicators).map(i => `<span class="mono">${esc(i)}</span>`).join(", ")}</div>` : ""}<pre>${esc(c.excerpt)}</pre><div class="hrow"><button class="btn no" data-lab="${esc(c.case_id)}" data-v="malicious">Malicious</button><button class="btn ok" data-lab="${esc(c.case_id)}" data-v="benign">Benign</button></div></div>`;
   for (const c of done) h += `<div class="ev small"><span class="mono">${esc(c.case_id)}</span> ${pill(c.status === "labeled" ? (c.label === "malicious" ? "block" : "pass") : "skipped", c.label || c.status)} ${c.status === "labeled" ? `<button class="btn" data-rvk="${esc(c.case_id)}">Revoke label</button>` : ""}</div>`;
+  h += learnedHtml(box.learning || {});
   el.innerHTML = h;
+  const rb = el.querySelector("[data-rollback]");
+  if (rb) rb.onclick = async () => { rb.disabled = true; const r = await guard(() => api("/api/learning/rollback", {method:"POST"}, "review")); if (r) { toast(r.live ? "Restored " + r.live : "Model taken out; none live"); refreshAll(); } };
   el.querySelectorAll("[data-rev]").forEach(b => b.onclick = async () => { b.disabled = true; const r = await guard(() => api(`/api/actions/${b.dataset.rev}/review`, {method:"POST", body:JSON.stringify({approve: b.dataset.ok === "1"})}, "review")); if (r) { if (r.already_decided) toast("Already decided by another reviewer: " + r.action.status); refreshAll(); } });
   el.querySelectorAll("[data-lab]").forEach(b => b.onclick = async () => { const r = await guard(() => api(`/api/cases/${b.dataset.lab}/label`, {method:"POST", body:JSON.stringify({verdict: b.dataset.v})}, "review")); if (r) refreshAll(); });
   el.querySelectorAll("[data-rvk]").forEach(b => b.onclick = async () => { const r = await guard(() => api(`/api/cases/${b.dataset.rvk}/revoke`, {method:"POST"}, "review")); if (r) refreshAll(); });
 }
-const STAGE_NAMES = {kill_switch:"Kill switch", canary:"Canaries", rules:"Rules", baseline:"Action baseline", router:"Router", detector:"Detector", sampling:"Proof of Sampling", memory:"Threat memory", verdict:"Verdict", provenance:"Provenance"};
+function learnedHtml(L) {
+  const m = L.model || {}, vs = L.versions || [], inds = L.indicators || [];
+  let h = `<h4 style="margin:12px 0 4px">What fAIrewall learned</h4>`;
+  h += `<div class="small">Attacker indicators (stopped everywhere): ${inds.length ? inds.map(i => `<span class="mono">${esc(i.indicator)}</span> ${pill(i.strength === "strong" ? "block" : "human", i.strength === "strong" ? "blocks" : "holds")}`).join(" ") : `<span class="muted">none yet — confirm an attack to add one</span>`}</div>`;
+  h += `<div class="small" style="margin-top:6px">Learned model: ${m.version ? `<span class="mono">${esc(m.version)}</span> live (${esc(m.malicious_examples)} attack / ${esc(m.benign_examples)} clean labels)` : `<span class="muted">none live — needs enough labels, then must pass the gate</span>`}</div>`;
+  for (const v of vs.slice(0, 4)) {
+    const c = (v.metrics && v.metrics.checks) || {};
+    const row = Object.entries(c).map(([k, x]) => `${pill(x.pass ? "pass" : "block", k.replace("_", " "))} <span class="small muted">${esc(x.candidate || (x.score != null ? x.score : ""))}${x.live ? " vs " + esc(x.live) : ""}</span>`).join(" ");
+    h += `<div class="ev small"><span class="mono">${esc(v.version)}</span> ${pill(v.status === "live" ? "pass" : v.status === "rejected" ? "block" : "skipped", v.status)} ${esc(v.labels)} labels · ${esc(v.reason || "")}<br>${row}</div>`;
+  }
+  if (m.version) h += `<div class="hrow"><button class="btn" data-rollback="1">Roll back the live model</button></div>`;
+  return h;
+}
+const STAGE_NAMES = {intel:"Attacker indicators", kill_switch:"Kill switch", canary:"Canaries", rules:"Rules", baseline:"Action baseline", router:"Router", detector:"Detector", sampling:"Proof of Sampling", memory:"Threat memory", verdict:"Verdict", provenance:"Provenance"};
 function stageRow(s) {
   const name = s.stage === "detector" ? (s.detector === "model_armor" ? "Model Armor" : s.detector === "prompt_guard" ? "Prompt Guard (local)" : "Detector: " + s.detector) : (STAGE_NAMES[s.stage] || s.stage);
   let extra = "";

@@ -186,6 +186,10 @@ def create_lab_app(lab: Lab) -> FastAPI:
     def revoke(case_id: str, authorization: Optional[str] = Header(None)) -> Dict[str, Any]:
         return call(lab.revoke, ws_for(authorization, "review"), case_id, "revoked from the Lab")
 
+    @app.post("/api/learning/rollback")
+    def rollback_model(authorization: Optional[str] = Header(None)) -> Dict[str, Any]:
+        return call(lab.rollback_model, ws_for(authorization, "review"), "rolled back from the Lab")
+
     @app.post("/api/checks/{check_id}")
     def check(check_id: str, authorization: Optional[str] = Header(None)) -> Dict[str, Any]:
         return call(lab.run_variant, ws_for(authorization, "propose"), check_id)

@@ -679,7 +679,16 @@ class Lab:
                 p["amount_display"] = rupees(amt)
         mem = self.memory(ws)
         return {"actions": pending, "cases": [self.mask(ws, c) for c in mem.cases(None, 100)],
-                "learning": mem.stats()}
+                "learning": dict(mem.stats(), versions=mem.versions(10),
+                                 indicators=[self.mask(ws, i) for i in mem.indicators()])}
+
+    def rollback_model(self, ws: str, reason: str = "") -> Dict[str, Any]:
+        try:
+            out = self.memory(ws).rollback(self.reviewer(ws), reason)
+        except LearningError as exc:
+            raise LabError(409, str(exc))
+        self.record(ws, event="model_rollback", outcome="rolled_back", evidence=out)
+        return out
 
     def review(self, ws: str, action_id: str, approve: bool) -> Dict[str, Any]:
         self._own_action(ws, action_id)

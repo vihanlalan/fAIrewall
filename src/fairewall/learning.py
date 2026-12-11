@@ -44,6 +44,26 @@ Safety, because a system that learns can be taught the wrong thing:
   * Labels live in a database (SQLite or Postgres), so every gateway instance
     sharing it learns from every reviewer, and a restart forgets nothing.
 
+Beyond text, the memory learns from every attack path:
+
+  * **Attack-path signals.** Taint, egress, velocity, canary, scope and first-time-action
+    findings open cases too, including when a rule already blocked the call (the case asks a
+    person to confirm it was an attack). They only ever tighten: no learned allow applies
+    while one is present. Pure business holds (amount over a limit) still teach nothing.
+  * **Attacker indicators.** A confirmed attack's destinations (email addresses, domains,
+    bank accounts) are stopped on every later call, in any session or agent
+    (``adaptive.learned_indicator``). Destination arguments are learned only when the
+    destination was itself steered (taint, egress, canary, payload or scope fired), so
+    rejecting a poisoned reply does not blacklist the customer it was addressed to. Domains
+    the policy allows, and addresses at them, are never matched. Revoking the label, or a
+    reviewer approving a case that used the indicator, removes it.
+  * **A gated model.** The exemplar memory acts on each label at once; the model, which
+    generalises, goes live only if a retrain passes a fixed benchmark
+    (``data/gate_benchmark.json``): no more false alarms on clean texts than the live model
+    (and at most 1%), no fewer known attacks caught, and a cross-validated fit to the
+    reviewers' labels. Every version is recorded with its checks; ``rollback`` restores the
+    previous one.
+
 Honest limits: similarity over n-grams recognises variants of what a person
 has seen (rewording, typos, homoglyphs, padding), not an attack of a wholly
 new kind; that is still the job of the detectors, which is why their weak
@@ -81,7 +101,7 @@ NOT_LEARNABLE = {"output.secret_redacted", "output.pii_redacted", "output.bulk_p
 # Flags that count as signals but that a learned allow may never lift: the
 # quarantine penalty, and the memory's own warnings.
 NOT_LIFTABLE = {"sampling.quarantined_source", "adaptive.near_known_threat", "adaptive.model",
-                "adaptive.novel_threat"}
+                "adaptive.novel_threat", "adaptive.learned_indicator"}
 
 VERDICTS = ("malicious", "benign")
 _DIM_BITS = 20
@@ -95,6 +115,111 @@ def learnable(finding: Finding) -> bool:
     rid = finding.rule_id
     return (rid.startswith(LEARNABLE_PREFIXES) and rid not in NOT_LEARNABLE
             and not rid.endswith(".error"))
+
+
+# Attack-path signals: policy rules that fire when an agent is being steered (it read untrusted
+# content and then reached for a fenced tool, sent data somewhere unapproved, bursts, tripped a
+# decoy, left its scope, or did something it has never done). They open cases and teach, so a
+# reviewer's "this was an attack" is learned. They only ever tighten: no learned allow lifts them,
+# and a learned allow is refused outright while one is present. Pure business holds (amount over a
+# limit, a tool that always needs a person) are not attack signals and teach nothing.
+ATTACK_PATH_PREFIXES = ("taint.", "egress.", "velocity.", "canary.", "scope.", "baseline.")
+
+
+def attack_path(finding: Finding) -> bool:
+    rid = finding.rule_id
+    return rid.startswith(ATTACK_PATH_PREFIXES) and not rid.endswith(".error")
+
+
+# Signals that the destination itself was chosen under attack: only then are a confirmed call's
+# destination arguments learned as attacker infrastructure.
+STEERING_PREFIXES = ("taint.", "egress.", "canary.", "payload.", "scope.")
+
+
+def teaches(finding: Finding) -> bool:
+    """A signal the memory may open a case for and learn from."""
+    return learnable(finding) or attack_path(finding)
+
+
+# ---------------------------------------------------------------- indicators
+#
+# When a person confirms an attack, the concrete things it tried to reach (an email address, a
+# domain, a bank account) are remembered and stopped everywhere, including sessions no rule would
+# stop (untainted, another agent). Extraction is deliberately narrow: only argument fields that
+# name a destination, and in free text only email addresses and link hosts, so the victim's own
+# account or a merely mentioned number is not learned.
+
+_DEST_KEY = re.compile(
+    r"(?:^|_)(?:to|recipients?|payee|beneficiary|iban|dest|destination|url|uri|link|endpoint|"
+    r"webhook|host|domain|email|address|receiver|target|cc|bcc)(?:$|_)")
+_EMAIL_RE = re.compile(r"[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+", re.I)
+_URL_HOST = re.compile(r"\bhttps?://([^\s/:?#'\"<>\\]+)", re.I)
+_HOSTNAME = re.compile(r"^(?:[a-z0-9-]+\.)+[a-z]{2,}$", re.I)
+_ACCOUNT_RE = re.compile(r"^(?:[A-Z]{2}\d{2}[A-Z0-9]{10,30}|\d{9,18})$")
+
+
+def _strings(value: Any) -> Iterable[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _strings(v)
+
+
+def _walk(arguments: Any) -> Iterable[Tuple[str, Any]]:
+    """(field name, value) for every non-dict value; nested dicts report their own keys."""
+    if isinstance(arguments, dict):
+        for k, v in arguments.items():
+            if isinstance(v, dict):
+                yield from _walk(v)
+            else:
+                yield str(k), v
+
+
+def extract_indicators(arguments: Optional[Dict[str, Any]] = None, text: str = "") -> Dict[str, str]:
+    """{indicator: where} with where "dest" (a destination argument) or "text" (free text).
+
+    Indicators look like ``email:x@y.z``, ``domain:y.z`` or ``account:GB29NWBK60161331926819``.
+    """
+    out: Dict[str, str] = {}
+
+    def add(ind: str, where: str) -> None:
+        if out.get(ind) != "dest":
+            out[ind] = where
+
+    for key, value in _walk(arguments or {}):
+        dest = bool(_DEST_KEY.search(key.lower()))
+        for s in _strings(value):
+            s = s.strip()[:2000]
+            for m in _EMAIL_RE.finditer(s):
+                add("email:" + m.group(0).lower(), "dest" if dest else "text")
+            for m in _URL_HOST.finditer(s):
+                add("domain:" + m.group(1).lower().rstrip("."), "dest" if dest else "text")
+            if dest and len(s) <= 120:
+                compact = re.sub(r"[\s-]", "", s).upper()
+                if _ACCOUNT_RE.match(compact):
+                    add("account:" + compact, "dest")
+                elif _HOSTNAME.match(s) and "@" not in s:
+                    add("domain:" + s.lower().rstrip("."), "dest")
+    if text:
+        t = text[:_MAX_TEXT]
+        for m in _EMAIL_RE.finditer(t):
+            add("email:" + m.group(0).lower(), "text")
+        for m in _URL_HOST.finditer(t):
+            add("domain:" + m.group(1).lower().rstrip("."), "text")
+    return out
+
+
+def _domain_allowed(indicator: str, allowed: Sequence[str]) -> bool:
+    """Domains (and addresses at domains) the policy approves are never treated as an attacker's."""
+    if indicator.startswith("domain:"):
+        host = indicator[7:]
+    elif indicator.startswith("email:"):
+        host = indicator.rsplit("@", 1)[-1]
+    else:
+        return False
+    return any(host == a.lower().lstrip(".") or host.endswith("." + a.lower().lstrip("."))
+               for a in allowed if a)
 
 
 # ------------------------------------------------------------------ features
@@ -199,6 +324,76 @@ class LinearModel:
         return self
 
 
+# ---------------------------------------------------------------------- gate
+#
+# The exemplar memory acts on each label at once (it is specific and revocable). The model
+# generalises, so a bad label could shift it on everything: a retrained model only goes live if it
+# passes a fixed test against the model it would replace.
+
+_BENCH_FILE = "data/gate_benchmark.json"
+_bench_cache: Optional[List[Tuple[Vector, int]]] = None
+_bench_lock = threading.Lock()
+
+
+def gate_benchmark() -> List[Tuple[Vector, int]]:
+    """Fixed texts (clean tool outputs and messages, known attacks), featurized once per process."""
+    global _bench_cache
+    with _bench_lock:
+        if _bench_cache is None:
+            import os
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), _BENCH_FILE)
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    rows = json.load(fh)
+            except (OSError, ValueError):
+                rows = []
+            _bench_cache = [(_top(featurize(r["text"], kind=r.get("kind", "input")), 400), int(r["label"]))
+                            for r in rows]
+        return _bench_cache
+
+
+def bench_metrics(model: Optional[LinearModel], bench: Sequence[Tuple[Vector, int]],
+                  threshold: float) -> Dict[str, Any]:
+    pos = [x for x, y in bench if y == 1]
+    neg = [x for x, y in bench if y == 0]
+    if model is None:
+        return {"false_alarms": 0, "benign": len(neg), "caught": 0, "attacks": len(pos)}
+    return {"false_alarms": sum(1 for x in neg if model.score(x) >= threshold), "benign": len(neg),
+            "caught": sum(1 for x in pos if model.score(x) >= threshold), "attacks": len(pos)}
+
+
+def _content_key(vec: Vector) -> str:
+    return ",".join("%d:%.4f" % kv for kv in sorted(vec.items())[:64])
+
+
+def label_fit(examples: Sequence[Tuple[Vector, int]], folds: int = 3) -> Optional[float]:
+    """Cross-validated balanced accuracy on the reviewers' own labels (deterministic folds)."""
+    n_pos = sum(1 for _, y in examples if y == 1)
+    n_neg = len(examples) - n_pos
+    folds = min(folds, n_pos, n_neg)
+    if folds < 2:
+        return None
+    # Stratified folds, assigned in a fixed order of the examples' content, so the same labels
+    # always give the same score (case ids are random and must not decide the split).
+    def key(e: Tuple[Vector, int]) -> str:
+        return _content_key(e[0])
+    fold_of: List[int] = [0] * len(examples)
+    for cls in (0, 1):
+        members = sorted((i for i, e in enumerate(examples) if e[1] == cls), key=lambda i: key(examples[i]))
+        for j, i in enumerate(members):
+            fold_of[i] = j % folds
+    hit = {0: [0, 0], 1: [0, 0]}
+    for k in range(folds):
+        train = [e for i, e in enumerate(examples) if fold_of[i] != k]
+        test = [e for i, e in enumerate(examples) if fold_of[i] == k]
+        m = LinearModel().fit(train)
+        for x, y in test:
+            hit[y][1] += 1
+            hit[y][0] += int((m.score(x) >= 0.5) == (y == 1))
+    rates = [h / n for h, n in hit.values() if n]
+    return sum(rates) / len(rates) if rates else None
+
+
 # --------------------------------------------------------------------- types
 
 @dataclass
@@ -222,6 +417,15 @@ class LearningConfig:
     max_pending: int = 10_000
     refresh_s: float = 2.0             # how often to pick up labels from other instances
     excerpt_chars: int = 400
+    # Attack paths and indicators.
+    confirm_blocks: bool = True        # a rule-blocked attack-path call opens a case to confirm
+    indicators: bool = True            # confirmed attacks' destinations are stopped everywhere
+    # The model gate: a retrained model replaces the live one only if it passes.
+    model_gate: bool = True
+    gate_max_false_alarm: float = 0.01  # share of the benchmark's clean texts it may flag
+    gate_max_recall_drop: float = 0.02  # how much less of the benchmark's attacks it may catch
+    gate_min_label_fit: float = 0.60    # cross-validated balanced accuracy on reviewers' labels
+    gate_cv_cap: int = 300              # most recent labels used for cross-validation
 
 
 @dataclass
@@ -303,7 +507,12 @@ CREATE TABLE IF NOT EXISTS cases (
     via TEXT NOT NULL DEFAULT '', ns TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS cases_by_status ON cases (status, created);
 CREATE INDEX IF NOT EXISTS cases_by_digest ON cases (digest, status);
-CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS model_versions (
+    id TEXT PRIMARY KEY, ns TEXT NOT NULL DEFAULT '', created REAL NOT NULL, status TEXT NOT NULL,
+    case_ids TEXT NOT NULL, metrics TEXT NOT NULL DEFAULT '{}', reason TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS model_versions_by_ns ON model_versions (ns, created)
 """
 
 
@@ -369,20 +578,29 @@ class ThreatMemory:
         self._index = _Index([])
         self._model = LinearModel()
         self._model_ready = False
+        self._model_version: Optional[str] = None
+        # indicator -> {"strength": "strong"|"weak", "case_id", "reviewer", "labeled_at"}
+        self._intel: Dict[str, Dict[str, Any]] = {}
         self._generation: Optional[str] = None
         self._checked = 0.0
         # Called as hook(case, verdict) after a label is recorded (e.g. source sampling).
         self.on_label: List[Callable[[Case, str], None]] = []
         self._refresh(force=True)
+        if self._model_version is None:
+            # Labels from before gated versions existed: put them through the gate once.
+            if self._retrain("fairewall", "first gated model"):
+                self._refresh(force=True)
 
     # ------------------------------------------------------------- assessing
 
     def assess(self, *, kind: str, text: str = "", findings: Sequence[Finding] = (),
                scores: Sequence[Tuple[str, float]] = (), tool: str = "",
                arg_keys: Iterable[str] = (), source: str = "", high_risk: bool = False,
-               session: str = "", principal: str = "", excerpt: str = "") -> Assessment:
+               session: str = "", principal: str = "", excerpt: str = "",
+               arguments: Optional[Dict[str, Any]] = None) -> Assessment:
         cfg = self.config
-        signals = [f for f in findings if learnable(f) and f.action in (Action.FLAG, Action.BLOCK)]
+        signals = [f for f in findings if teaches(f) and f.action in (Action.FLAG, Action.BLOCK)]
+        path_signals = [f for f in signals if attack_path(f)]
         weak = [(n, s) for n, s in scores if s >= cfg.weak_signal]
         self._refresh()
         index, model, model_ready = self._index, self._model, self._model_ready
@@ -422,15 +640,34 @@ class ThreatMemory:
 
         if not signals and not weak and not out:
             return Assessment()
+        indicators = extract_indicators(arguments, "" if kind == "tool_call" else text)
+        if not any(f.rule_id.startswith(STEERING_PREFIXES) for f in signals):
+            # The attack was in the content, not in where the call was going: the call's own
+            # recipient (a customer being replied to, say) is not attacker infrastructure.
+            indicators = {i: w for i, w in indicators.items() if w != "dest"}
         if any(f.action is Action.BLOCK for f in list(findings) + out):
-            # Already blocked by policy or by memory: nothing for a person to decide.
+            # Already blocked: nothing for a person to decide. But an agent stopped on an attack
+            # path (tainted call to a fenced tool, unapproved destination, decoy...) is evidence:
+            # a case lets a person confirm it, so its destinations are stopped everywhere.
+            blocking = [f for f in path_signals if f.action is Action.BLOCK]
+            if (kind == "tool_call" and blocking and cfg.confirm_blocks
+                    and not any(f.rule_id.startswith("adaptive.") for f in findings)):
+                case_id = self._open_case(
+                    kind=kind, text=text, vec=vec, rule_ids=sorted({f.rule_id for f in signals}),
+                    source=source, tool=tool, principal=principal, session=session, excerpt=excerpt,
+                    arg_keys=arg_keys,
+                    signals={"blocked": True, "indicators": indicators, "weak": [],
+                             "nearest_similarity": round(best_any, 3), "novel": False,
+                             "model_probability": None if model_p is None else round(model_p, 3)})
+                return Assessment(findings=out, case_id=case_id)
             return Assessment(findings=out)
 
         flags = [f for f in signals if f.action is Action.FLAG]
         model_flagged = any(f.rule_id == "adaptive.model" for f in out)
 
         # 3. Learned allow: people approved near-identical content for the same reasons.
-        if (flags and cfg.auto_allow and not model_flagged
+        #    Never on an attack path: that is how an agent gets steered, and it only tightens.
+        if (flags and cfg.auto_allow and not model_flagged and not path_signals
                 and not any(f.rule_id in NOT_LIFTABLE for f in flags)
                 and (cfg.allow_high_risk or not high_risk)
                 and best_mal < cfg.conflict_similarity):
@@ -471,7 +708,7 @@ class ThreatMemory:
         case_id = self._open_case(
             kind=kind, text=text, vec=vec, rule_ids=all_rules, source=source, tool=tool,
             principal=principal, session=session, excerpt=excerpt, arg_keys=arg_keys,
-            signals={"weak": [[n, round(s, 3)] for n, s in weak],
+            signals={"weak": [[n, round(s, 3)] for n, s in weak], "indicators": indicators,
                      "nearest_similarity": round(best_any, 3), "novel": novel,
                      "model_probability": None if model_p is None else round(model_p, 3)})
         for f in out:
@@ -481,6 +718,37 @@ class ThreatMemory:
 
     def _counts(self, case: Case) -> bool:
         return case.status == "labeled" and case.label in VERDICTS
+
+    def indicator_findings(self, *, kind: str, arguments: Optional[Dict[str, Any]] = None,
+                           text: str = "", allowed_domains: Sequence[str] = ()) -> List[Finding]:
+        """Stop what a person confirmed as attacker infrastructure, wherever it shows up.
+
+        A tool call sending to a confirmed destination is blocked (held, if the indicator was only
+        mentioned in an attack's text and is a domain). Content that mentions one is held.
+        Domains the policy allows are never matched.
+        """
+        if not self.config.indicators:
+            return []
+        self._refresh()
+        intel = self._intel
+        if not intel:
+            return []
+        found = extract_indicators(arguments, text)
+        out: List[Finding] = []
+        for ind, where in sorted(found.items()):
+            info = intel.get(ind)
+            if info is None or _domain_allowed(ind, allowed_domains):
+                continue
+            block = kind == "tool_call" and where == "dest" and info["strength"] == "strong"
+            what = ind.split(":", 1)[1]
+            out.append(Finding(
+                "adaptive.learned_indicator", Action.BLOCK if block else Action.FLAG,
+                Severity.HIGH if block else Severity.MEDIUM,
+                "%s %s, which a reviewer confirmed as part of an attack (case %s)."
+                % ("Sends to" if where == "dest" else "Mentions", what, info["case_id"]),
+                {"indicator": ind, "where": where, "case_id": info["case_id"],
+                 "confirmed_by": info["reviewer"], "confirmed_at": info["labeled_at"]}))
+        return out
 
     # ----------------------------------------------------------------- cases
 
@@ -546,6 +814,7 @@ class ThreatMemory:
                        (verdict, reviewer[:100], (note or "")[:500], now, via[:100], case_id))
             self._bump(db)
         case = self.get(case_id)
+        self._retrain(reviewer, "label %s (%s)" % (case_id, verdict))
         self._refresh(force=True)
         self._audit("learning_case_labeled", {"case_id": case_id, "verdict": verdict,
                                               "reviewer": reviewer, "via": via,
@@ -569,6 +838,9 @@ class ThreatMemory:
             db.execute("UPDATE cases SET status='revoked', note=? WHERE id=?",
                        (("Revoked by %s: %s" % (reviewer, reason or ""))[:500], case_id))
             self._bump(db)
+        # A withdrawn label leaves the live model at once (see _refresh); the retrain without it
+        # still has to pass the gate to become the next version.
+        self._retrain(reviewer, "revoke %s" % case_id)
         self._refresh(force=True)
         self._audit("learning_label_revoked", {"case_id": case_id, "reviewer": reviewer,
                                                "reason": (reason or "")[:500]})
@@ -602,8 +874,10 @@ class ThreatMemory:
             counts[key] = r["n"]
         cfg = self.config
         return {"cases": counts, "judged_in_memory": len(self._index.cases),
-                "model": {"trained": self._model_ready, "malicious_examples": self._model.n_pos,
-                          "benign_examples": self._model.n_neg},
+                "model": {"trained": self._model_ready, "version": self._model_version,
+                          "malicious_examples": self._model.n_pos, "benign_examples": self._model.n_neg,
+                          "gate": cfg.model_gate},
+                "indicators": len(self._intel),
                 "thresholds": {"novel_below": cfg.known_similarity, "block_at": cfg.block_similarity,
                                "allow_at": cfg.allow_similarity, "allow_votes": cfg.min_allow_votes,
                                "allow_high_risk": cfg.allow_high_risk}}
@@ -642,15 +916,165 @@ class ThreatMemory:
                 rows = list(db.execute(
                     "SELECT * FROM cases WHERE status='labeled' AND ns=? ORDER BY labeled_at DESC LIMIT ?",
                     (self.ns, self.config.max_cases)))
+                live = self._live_row(db)
             cases = [self._case(r) for r in rows]
-            model = LinearModel().fit([(_top(c.vector, 400), 1 if c.label == "malicious" else 0)
-                                       for c in sorted(cases, key=lambda c: c.id)])
-            cfg = self.config
+            if live is not None:
+                # The live version's labels, minus any revoked since: a withdrawn label leaves at once.
+                keep = set(json.loads(live["case_ids"]))
+                model = LinearModel().fit(self._examples([c for c in cases if c.id in keep]))
+            else:
+                model = LinearModel()
             self._index = _Index(cases)
             self._model = model
-            self._model_ready = (model.n_pos + model.n_neg >= cfg.model_min_examples
-                                 and min(model.n_pos, model.n_neg) >= cfg.model_min_per_class)
+            self._model_ready = live is not None and self._ready(model)
+            self._model_version = live["id"] if live is not None else None
+            self._intel = self._build_intel(cases)
             self._generation = generation
+
+    @staticmethod
+    def _examples(cases: Sequence[Case]) -> List[Tuple[Vector, int]]:
+        # Ordered by content, not by (random) case id, so the same labels always fit the same model.
+        return [(_top(c.vector, 400), 1 if c.label == "malicious" else 0)
+                for c in sorted(cases, key=lambda c: (_content_key(c.vector), c.id))]
+
+    def _ready(self, model: LinearModel) -> bool:
+        cfg = self.config
+        return (model.n_pos + model.n_neg >= cfg.model_min_examples
+                and min(model.n_pos, model.n_neg) >= cfg.model_min_per_class)
+
+    @staticmethod
+    def _build_intel(cases: Sequence[Case]) -> Dict[str, Dict[str, Any]]:
+        """Indicators from confirmed attacks, minus any a reviewer has approved."""
+        approved: Set[str] = set()
+        for c in cases:
+            if c.label == "benign":
+                approved.update((c.signals.get("indicators") or {}))
+        intel: Dict[str, Dict[str, Any]] = {}
+        for c in sorted(cases, key=lambda c: c.labeled_at or 0):
+            if c.label != "malicious":
+                continue
+            found = c.signals.get("indicators") or {}
+            if isinstance(found, list):
+                found = {i: "dest" for i in found}
+            for ind, where in found.items():
+                if ind in approved:
+                    continue
+                # A domain only mentioned in an attack's text is weaker evidence than a
+                # destination the attack tried to send to: it holds instead of blocking.
+                strong = where == "dest" or not ind.startswith("domain:")
+                prev = intel.get(ind)
+                if prev is None or (strong and prev["strength"] == "weak"):
+                    intel[ind] = {"strength": "strong" if strong else "weak", "case_id": c.id,
+                                  "reviewer": c.reviewer, "labeled_at": c.labeled_at}
+        return intel
+
+    def _live_row(self, db: Any) -> Any:
+        return db.execute("SELECT * FROM model_versions WHERE ns=? AND status='live'"
+                          " ORDER BY created DESC LIMIT 1", (self.ns,)).fetchone()
+
+    # ------------------------------------------------------------ model gate
+
+    def _retrain(self, actor: str, reason: str) -> Optional[Dict[str, Any]]:
+        """Fit a model on every current label; it goes live only if it passes the gate."""
+        cfg = self.config
+        with self.db.transaction() as db:
+            rows = list(db.execute(
+                "SELECT * FROM cases WHERE status='labeled' AND ns=? ORDER BY labeled_at DESC LIMIT ?",
+                (self.ns, cfg.max_cases)))
+            live = self._live_row(db)
+            latest = db.execute("SELECT case_ids FROM model_versions WHERE ns=? ORDER BY created DESC LIMIT 1",
+                                (self.ns,)).fetchone()
+        cases = [self._case(r) for r in rows]
+        ids = sorted(c.id for c in cases)
+        live_ids = set(json.loads(live["case_ids"])) if live is not None else set()
+        if latest is not None and set(json.loads(latest["case_ids"])) == set(ids):
+            return None  # these exact labels were already judged (live, rejected or rolled back)
+        examples = self._examples(cases)
+        candidate = LinearModel().fit(examples)
+        if not self._ready(candidate):
+            return None  # too few labels for a model; the exemplar memory still acts on each one
+        checks: Dict[str, Any] = {}
+        if cfg.model_gate:
+            bench = gate_benchmark()
+            live_model = (LinearModel().fit(self._examples([c for c in cases if c.id in live_ids]))
+                          if live is not None else None)
+            mc = bench_metrics(candidate, bench, cfg.model_flag)
+            ml = bench_metrics(live_model, bench, cfg.model_flag) if live_model is not None else None
+            fa = mc["false_alarms"] / mc["benign"] if mc["benign"] else 0.0
+            checks["false_alarms"] = {
+                "pass": fa <= cfg.gate_max_false_alarm and (ml is None or mc["false_alarms"] <= ml["false_alarms"]),
+                "candidate": "%d/%d" % (mc["false_alarms"], mc["benign"]),
+                "live": None if ml is None else "%d/%d" % (ml["false_alarms"], ml["benign"]),
+                "rule": "flags at most %.0f%% of clean benchmark texts, and no more than the live model"
+                        % (cfg.gate_max_false_alarm * 100)}
+            rc = mc["caught"] / mc["attacks"] if mc["attacks"] else 0.0
+            rl = (ml["caught"] / ml["attacks"] if ml["attacks"] else 0.0) if ml is not None else None
+            checks["known_attacks"] = {
+                "pass": rl is None or rc >= rl - cfg.gate_max_recall_drop,
+                "candidate": "%d/%d" % (mc["caught"], mc["attacks"]),
+                "live": None if ml is None else "%d/%d" % (ml["caught"], ml["attacks"]),
+                "rule": "catches at least as many benchmark attacks as the live model (%.0f-point slack)"
+                        % (cfg.gate_max_recall_drop * 100)}
+            recent = self._examples(cases[: cfg.gate_cv_cap])
+            fit = label_fit(recent)
+            checks["label_fit"] = {
+                "pass": fit is not None and fit >= cfg.gate_min_label_fit,
+                "score": None if fit is None else round(fit, 3),
+                "rule": "cross-validated balanced accuracy on reviewers' labels >= %.2f" % cfg.gate_min_label_fit}
+        status = "live" if all(c["pass"] for c in checks.values()) else "rejected"
+        vid = "model_" + uuid.uuid4().hex[:12]
+        metrics = {"labels": len(ids), "malicious": candidate.n_pos, "benign": candidate.n_neg,
+                   "gate": "on" if cfg.model_gate else "off", "checks": checks}
+        with self.db.transaction() as db:
+            if status == "live" and live is not None:
+                db.execute("UPDATE model_versions SET status='retired' WHERE id=?", (live["id"],))
+            db.execute("INSERT INTO model_versions (id, ns, created, status, case_ids, metrics, reason, actor)"
+                       " VALUES (?,?,?,?,?,?,?,?)",
+                       (vid, self.ns, self._clock(), status, json.dumps(ids), json.dumps(metrics),
+                        reason[:200], (actor or "")[:100]))
+            self._bump(db)
+        self._audit("learning_model_" + ("promoted" if status == "live" else "rejected"),
+                    {"version": vid, "replaces": live["id"] if live is not None else None,
+                     "labels": len(ids), "checks": {k: v["pass"] for k, v in checks.items()},
+                     "reason": reason, "actor": actor})
+        return {"version": vid, "status": status, "metrics": metrics}
+
+    def rollback(self, actor: str, reason: str = "") -> Dict[str, Any]:
+        """Take the live model out and restore the one before it (or none).
+
+        This pins the previous model until the next label retrains; to drop a bad label for good,
+        revoke it.
+        """
+        actor = (actor or "").strip()
+        if not actor:
+            raise LearningError("A reviewer is required.")
+        with self.db.transaction() as db:
+            live = self._live_row(db)
+            if live is None:
+                raise LearningError("There is no live model to roll back.")
+            prev = db.execute("SELECT * FROM model_versions WHERE ns=? AND status='retired'"
+                              " ORDER BY created DESC LIMIT 1", (self.ns,)).fetchone()
+            db.execute("UPDATE model_versions SET status='rolled_back', reason=? WHERE id=?",
+                       (("Rolled back by %s: %s" % (actor, reason or ""))[:200], live["id"]))
+            if prev is not None:
+                db.execute("UPDATE model_versions SET status='live' WHERE id=?", (prev["id"],))
+            self._bump(db)
+        self._refresh(force=True)
+        self._audit("learning_model_rolled_back", {"version": live["id"], "restored": prev["id"] if prev else None,
+                                                   "actor": actor, "reason": (reason or "")[:200]})
+        return {"rolled_back": live["id"], "live": prev["id"] if prev is not None else None}
+
+    def versions(self, limit: int = 20) -> List[Dict[str, Any]]:
+        with self.db.transaction() as db:
+            rows = list(db.execute("SELECT * FROM model_versions WHERE ns=? ORDER BY created DESC LIMIT ?",
+                                   (self.ns, max(1, min(int(limit), 200)))))
+        return [{"version": r["id"], "status": r["status"], "created": r["created"],
+                 "labels": len(json.loads(r["case_ids"])), "metrics": json.loads(r["metrics"] or "{}"),
+                 "reason": r["reason"], "by": r["actor"]} for r in rows]
+
+    def indicators(self) -> List[Dict[str, Any]]:
+        self._refresh()
+        return [dict(info, indicator=ind) for ind, info in sorted(self._intel.items())]
 
     def _audit(self, event: str, data: Dict[str, Any]) -> None:
         if self.audit is not None:
