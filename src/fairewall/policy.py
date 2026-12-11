@@ -61,6 +61,8 @@ class ToolPolicy:
     output_pii_allowed: List[str] = field(default_factory=list)
 
     review_above: Optional[float] = None
+    # Seconds within which an identical call (same arguments) in one session is held for a person.
+    duplicate_window_s: Optional[float] = None
 
     def __post_init__(self) -> None:
         if self.review_above is not None and (not math.isfinite(self.review_above) or self.review_above < 0):
@@ -119,6 +121,10 @@ class Policy:
     # Personal-data types redacted from tool output before the agent (and the
     # model provider behind it) sees them. [] turns single-item redaction off.
     output_pii_redaction: List[str] = field(default_factory=lambda: list(PII_TYPES))
+    # Run the detector tier on the user's own words too (for a voice agent, the
+    # caller's speech). Screening does not taint the session, so a clean request
+    # still reaches money-moving tools.
+    screen_user_input: bool = False
 
     def __post_init__(self) -> None:
         _check_pii_types(self.output_pii_redaction, "output_pii_redaction")
@@ -198,6 +204,7 @@ class Policy:
             "detector_flag_threshold": self.detector_flag_threshold,
             "detector_block_threshold": self.detector_block_threshold,
             "output_pii_redaction": list(self.output_pii_redaction),
+            **({"screen_user_input": True} if self.screen_user_input else {}),
             "tools": {
                 name: {
                     "allowed_roles": t.allowed_roles,
@@ -209,6 +216,7 @@ class Policy:
                     "forbid_when_tainted": t.forbid_when_tainted,
                     "require_human_approval": t.require_human_approval,
                     **({"review_above": t.review_above} if t.review_above is not None else {}),
+                    **({"duplicate_window_s": t.duplicate_window_s} if t.duplicate_window_s else {}),
                     "produces_untrusted_output": t.produces_untrusted_output,
                     "risk_tier": t.risk_tier,
                     "output_pii_allowed": list(t.output_pii_allowed),
@@ -232,6 +240,7 @@ class Policy:
                 forbid_when_tainted=bool(cfg.get("forbid_when_tainted", False)),
                 require_human_approval=bool(cfg.get("require_human_approval", False)),
                 review_above=cfg.get("review_above"),
+                duplicate_window_s=cfg.get("duplicate_window_s"),
                 produces_untrusted_output=bool(cfg.get("produces_untrusted_output", False)),
                 risk_tier=cfg.get("risk_tier"),
                 output_pii_allowed=list(cfg.get("output_pii_allowed") or []),
@@ -243,6 +252,7 @@ class Policy:
             "max_spend_per_session", "max_calls_per_minute", "spend_arg_names",
             "spend_arg_scales", "allowed_egress_domains", "flag_only_rules", "unknown_tool_risk",
             "detector_flag_threshold", "detector_block_threshold", "output_pii_redaction",
+            "screen_user_input",
         }
         unknown = set(data) - known - {"tools"}
         if unknown:
@@ -265,6 +275,7 @@ class Policy:
             # An explicit [] means "redact nothing", so only a missing key gets the default.
             output_pii_redaction=(list(data["output_pii_redaction"] or [])
                                   if "output_pii_redaction" in data else list(PII_TYPES)),
+            screen_user_input=bool(data.get("screen_user_input", False)),
         )
 
     @classmethod

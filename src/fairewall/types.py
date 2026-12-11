@@ -12,6 +12,10 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+# Blocks that mean "a person must approve" rather than "never": a tool that always needs a
+# person, and an identical money-moving call repeated in one session. Approving one runs it.
+APPROVAL_RULES = frozenset({"schema.human_approval_required", "duplicate.repeated_call"})
+
 
 class Action(str, Enum):
     """What the firewall decided to do about a call or a payload."""
@@ -171,7 +175,7 @@ class Decision:
         """"approve", "human" (a person must decide) or "block"."""
         if self.action is Action.BLOCK:
             blockers = [f.rule_id for f in self.findings if f.action is Action.BLOCK]
-            if blockers and all(r == "schema.human_approval_required" for r in blockers):
+            if blockers and all(r in APPROVAL_RULES for r in blockers):
                 return "human"
             return "block"
         return "human" if self.action is Action.FLAG else "approve"

@@ -6,6 +6,7 @@ from .injection import SIGNATURES, scan_text
 from .payload import PayloadRule, TaintRule
 from .scope import ScopeRule
 from .schema import SchemaRule
+from .duplicate import DuplicateRule
 from .velocity import VelocityRule
 
 __all__ = [
@@ -16,6 +17,7 @@ __all__ = [
     "ScopeRule",
     "TaintRule",
     "VelocityRule",
+    "DuplicateRule",
     "SIGNATURES",
     "scan_text",
 ]
@@ -23,5 +25,5 @@ __all__ = [
 
 def default_rules():
     """The stock ruleset, ordered cheapest-and-most-decisive first."""
-    return [SchemaRule(), TaintRule(), FinancialRule(), VelocityRule(), PayloadRule(), EgressRule(),
+    return [SchemaRule(), TaintRule(), FinancialRule(), VelocityRule(), DuplicateRule(), PayloadRule(), EgressRule(),
             ScopeRule()]

@@ -39,9 +39,9 @@ from enum import Enum
 from typing import Any, Callable, Dict, List, Optional
 
 from .firewall import Firewall, redact
-from .types import Action, Context, Decision, FirewallBlock, Principal
+from .types import APPROVAL_RULES, Action, Context, Decision, FirewallBlock, Principal
 
-APPROVAL_ONLY_RULE = "schema.human_approval_required"
+APPROVAL_ONLY_RULE = "schema.human_approval_required"  # kept for imports; see APPROVAL_RULES
 
 
 def needs_human(decision: Decision) -> bool:
@@ -54,7 +54,7 @@ def needs_human(decision: Decision) -> bool:
         return True
     if decision.action is Action.BLOCK:
         blockers = [f.rule_id for f in decision.findings if f.action is Action.BLOCK]
-        return bool(blockers) and all(r == APPROVAL_ONLY_RULE for r in blockers)
+        return bool(blockers) and all(r in APPROVAL_RULES for r in blockers)
     return False
 
 
@@ -323,7 +323,7 @@ class ApprovalQueue:
             if recheck.blocked and not needs_human(recheck):
                 # Name only what now blocks it; "needs approval" is already satisfied.
                 hard = [f for f in recheck.findings
-                        if f.action is Action.BLOCK and f.rule_id != APPROVAL_ONLY_RULE]
+                        if f.action is Action.BLOCK and f.rule_id not in APPROVAL_RULES]
                 why = "; ".join("[%s] %s" % (f.rule_id, f.message) for f in hard)
                 with self._lock:
                     req.status = ApprovalStatus.REJECTED

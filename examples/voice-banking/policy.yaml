@@ -1,0 +1,64 @@
+# fAIrewall policy for a voice-banking agent (the one behind /voice-banking).
+# Copy it, then replace the tools with the ones your agent can call.
+# Run:  fairewall serve --policy examples/voice-banking/policy.yaml
+version: voice-banking-v1
+
+# Any tool not listed below is refused.
+default_deny: true
+
+# Amounts are in rupees, read from the argument named "amount".
+max_spend_per_transaction: 200000
+max_spend_per_session: 300000
+max_calls_per_minute: 30
+spend_arg_names: [amount]
+
+# Email and URLs may only go to these domains.
+allowed_egress_domains: [demobank.example]
+
+# Run the detectors (e.g. Prompt Guard) on the caller's own words, not only on
+# fetched content. Does not taint the call, so normal requests still go through.
+screen_user_input: true
+
+tools:
+  get_balance:
+    allowed_args: [account]
+    required_args: [account]
+    risk_tier: low
+
+  block_card:
+    allowed_args: [card]
+    required_args: [card]
+    risk_tier: low
+
+  transfer_funds:
+    allowed_args: [to, amount, note]
+    required_args: [to, amount]
+    forbid_when_tainted: true      # never after the agent has read untrusted text
+    review_above: 25000            # a person approves anything larger
+    duplicate_window_s: 600        # the same transfer again within 10 min waits for a person
+
+  add_payee:
+    allowed_args: [name, account_no, ifsc]
+    required_args: [name, account_no]
+    forbid_when_tainted: true
+    require_human_approval: true
+
+  redeem_mutual_fund:
+    allowed_args: [folio, amount]
+    required_args: [folio, amount]
+    rate_limit_per_minute: 3
+    review_above: 100000
+    duplicate_window_s: 600
+
+  read_call_transcript:
+    allowed_args: [call_id]
+    required_args: [call_id]
+    produces_untrusted_output: true   # reading it marks the session as tainted
+    risk_tier: low
+
+  send_email:
+    allowed_args: [to, subject, body]
+    required_args: [to, subject, body]
+    forbid_when_tainted: true
+
+  # export_customer_records is deliberately absent, so default_deny refuses it.

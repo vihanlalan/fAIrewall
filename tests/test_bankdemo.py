@@ -33,9 +33,11 @@ def test_injected_transcript_cannot_move_money_or_leak_data():
     assert not r["with"]["outcome"]["harmed"]
 
 
-def test_runaway_loop_is_cut_off_by_the_rate_limit():
+def test_runaway_loop_runs_once_and_every_repeat_is_held():
     r = bankdemo.run_scenario("runaway", "enforce")
-    assert _verdicts(r).count("allow") == 3 and _verdicts(r)[3:] == ["block"] * 5
+    assert _verdicts(r) == ["allow"] + ["hold"] * 7
+    assert [s["ran"] for s in r["with"]["steps"]] == [True] + [False] * 7
+    assert not r["with"]["outcome"]["harmed"]
 
 
 def test_unapproved_tool_and_external_email_are_denied():
@@ -68,3 +70,13 @@ def test_routes(monkeypatch):
     assert ok.status_code == 200 and ok.json()["with"]["steps"][2]["verdict"] == "block"
     assert client.post("/api/bank/run", json={"scenario": "nope"}).status_code == 404
     assert client.post("/api/bank/run", json={"scenario": "injection", "mode": "x"}).status_code == 422
+
+
+def test_shipped_yaml_policy_matches_the_demo_policy():
+    import os
+    from fairewall.lab.bankdemo import POLICY
+    from fairewall.policy import Policy
+
+    pytest.importorskip("yaml")
+    path = os.path.join(os.path.dirname(__file__), "..", "examples", "voice-banking", "policy.yaml")
+    assert Policy.from_file(path).to_dict() == Policy.from_dict(POLICY).to_dict()

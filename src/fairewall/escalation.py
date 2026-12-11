@@ -50,13 +50,15 @@ def route_outbound(risk_tier: str, ctx: Context, t0_findings: Sequence[Finding])
     return Route(False, "low_risk_clean")
 
 
-def route_inbound(trust: Trust, t0_findings: Sequence[Finding]) -> Route:
+def route_inbound(trust: Trust, t0_findings: Sequence[Finding], screen_user: bool = False) -> Route:
     if _decisive(t0_findings):
         return Route(False, "t0_decisive")
     if trust is Trust.UNTRUSTED:
         return Route(True, "untrusted_content")
     if _ambiguous(t0_findings):
         return Route(True, "t0_ambiguous")
+    if screen_user and trust is Trust.USER:
+        return Route(True, "user_screened")
     return Route(False, "trusted_clean" if trust is Trust.TRUSTED else "user_clean")
 
 

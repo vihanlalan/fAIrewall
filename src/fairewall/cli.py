@@ -17,17 +17,21 @@ from .types import Action, Decision, Principal, Trust
 
 def _detectors(args: argparse.Namespace) -> List[Detector]:
     return build_detectors(args.detector or [], args.onnx_model, args.onnx_tokenizer,
-                           getattr(args, "model_armor_template", None))
+                           getattr(args, "model_armor_template", None),
+                           getattr(args, "prompt_guard_dir", None))
 
 
 def _add_detector_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--detector", action="append",
-                   choices=["heuristic", "learned", "onnx", "model_armor"],
+                   choices=["heuristic", "learned", "onnx", "prompt_guard", "model_armor"],
                    help="Enable a tier-1 detector (repeatable, runs in the order given). "
                         "Runs only on escalated calls.")
     p.add_argument("--model-armor-template", dest="model_armor_template",
                    help="Model Armor template, projects/P/locations/L/templates/T "
                         "(with --detector model_armor; or set MODEL_ARMOR_TEMPLATE)")
+    p.add_argument("--prompt-guard-dir", dest="prompt_guard_dir",
+                   help="Folder made by tools/export_prompt_guard.py (with --detector prompt_guard; "
+                        "or set PROMPT_GUARD_DIR)")
     p.add_argument("--onnx-model", help="Path to ONNX classifier (with --detector onnx)")
     p.add_argument("--onnx-tokenizer", help="Path to tokenizer.json (with --detector onnx)")
 

@@ -246,12 +246,13 @@ class LearnedDetector(Detector):
         )
 
 
-DETECTOR_NAMES = ("heuristic", "learned", "onnx", "model_armor")
+DETECTOR_NAMES = ("heuristic", "learned", "onnx", "prompt_guard", "model_armor")
 
 
 def build_detectors(names: Sequence[str], onnx_model: Optional[str] = None,
                     onnx_tokenizer: Optional[str] = None,
-                    model_armor_template: Optional[str] = None) -> List[Detector]:
+                    model_armor_template: Optional[str] = None,
+                    prompt_guard_dir: Optional[str] = None) -> List[Detector]:
     """Construct detectors from CLI/config names (see DETECTOR_NAMES).
 
     Order matters: detectors run in the order given and stop at the first
@@ -265,6 +266,20 @@ def build_detectors(names: Sequence[str], onnx_model: Optional[str] = None,
             out.append(LearnedDetector())
         elif name == "onnx":
             out.append(OnnxDetector(model_path=onnx_model, tokenizer_path=onnx_tokenizer))
+        elif name in ("prompt_guard", "prompt-guard"):
+            # Local Llama Prompt Guard 2 (tools/export_prompt_guard.py). Folder from the
+            # argument, else PROMPT_GUARD_DIR / PROMPT_GUARD_URL. Loaded now so a missing or
+            # tampered model stops startup instead of failing every call later.
+            import os
+            from .integrations.prompt_guard import PromptGuardDetector
+            folder = prompt_guard_dir or (os.environ.get("PROMPT_GUARD_DIR") or "").strip() or None
+            url = (os.environ.get("PROMPT_GUARD_URL") or "").strip() or None
+            if not (folder or url):
+                raise ValueError("prompt_guard needs --prompt-guard-dir, PROMPT_GUARD_DIR or PROMPT_GUARD_URL")
+            det = PromptGuardDetector(folder, url=url,
+                                      manifest_sha256=(os.environ.get("PROMPT_GUARD_SHA256") or "").strip() or None)
+            det.load()
+            out.append(det)
         elif name in ("model_armor", "model-armor"):
             from .integrations.model_armor import ModelArmorDetector
             out.append(ModelArmorDetector(model_armor_template))

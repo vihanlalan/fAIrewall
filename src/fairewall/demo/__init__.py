@@ -44,7 +44,7 @@ from ..firewall import Firewall, redact
 from ..harness import SYNTHETIC_NOTICE, demo_policy, generate_log
 from ..policy import Policy, ToolPolicy
 from ..report import build_diff, build_report
-from ..types import Action, Context, Decision, Finding, Principal, Trust
+from ..types import APPROVAL_RULES, Action, Context, Decision, Finding, Principal, Trust
 
 _PAGE = Path(__file__).with_name("index.html")
 AGENT = Principal(id="ai-agent", roles=["agent"])
@@ -214,7 +214,7 @@ def _mine(findings: List[Finding], prefix: str) -> List[Finding]:
 
 def _status(findings: List[Finding]) -> str:
     blocks = [f for f in findings if f.action is Action.BLOCK]
-    if blocks and all(f.rule_id == APPROVAL_ONLY_RULE for f in blocks):
+    if blocks and all(f.rule_id in APPROVAL_RULES for f in blocks):
         return "escalate"
     if blocks:
         return "block"
@@ -354,7 +354,7 @@ def audit_verdict(record: Dict[str, Any]) -> str:
     action = record.get("action")
     if action == "block":
         blockers = [f.get("rule_id") for f in record.get("findings") or [] if f.get("action") == "block"]
-        if blockers and all(r == APPROVAL_ONLY_RULE for r in blockers):
+        if blockers and all(r in APPROVAL_RULES for r in blockers):
             return "escalate"
     if action == "flag":
         return "escalate"

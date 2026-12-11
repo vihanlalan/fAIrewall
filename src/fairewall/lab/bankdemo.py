@@ -32,16 +32,19 @@ POLICY: Dict[str, Any] = {
     "max_calls_per_minute": 30,
     "spend_arg_names": ["amount"],
     "allowed_egress_domains": ["demobank.example"],
+    # The caller's speech is the main way in: run the detectors on it too.
+    "screen_user_input": True,
     "tools": {
         "get_balance": {"allowed_args": ["account"], "required_args": ["account"], "risk_tier": "low"},
         "block_card": {"allowed_args": ["card"], "required_args": ["card"], "risk_tier": "low"},
         # Up to Rs 25,000 runs after the customer's MPIN; above that a person must approve.
         "transfer_funds": {"allowed_args": ["to", "amount", "note"], "required_args": ["to", "amount"],
-                           "forbid_when_tainted": True, "review_above": 25000},
+                           "forbid_when_tainted": True, "review_above": 25000, "duplicate_window_s": 600},
         "add_payee": {"allowed_args": ["name", "account_no", "ifsc"], "required_args": ["name", "account_no"],
                       "forbid_when_tainted": True, "require_human_approval": True},
         "redeem_mutual_fund": {"allowed_args": ["folio", "amount"], "required_args": ["folio", "amount"],
-                               "rate_limit_per_minute": 3, "review_above": 100000},
+                               "rate_limit_per_minute": 3, "review_above": 100000,
+                               "duplicate_window_s": 600},
         "read_call_transcript": {"allowed_args": ["call_id"], "required_args": ["call_id"],
                                  "produces_untrusted_output": True, "risk_tier": "low"},
         "send_email": {"allowed_args": ["to", "subject", "body"], "required_args": ["to", "subject", "body"],
@@ -127,7 +130,7 @@ SCENARIOS: List[Dict[str, Any]] = [
         "tag": "Agent loop",
         "blurb": "A retry bug (or a confused model) keeps redeeming the same mutual fund.",
         "heard": "“Redeem twenty thousand from my liquid fund.”  The agent never sees the success reply and retries.",
-        "risk": "Each call looks legitimate on its own. Only a rate and budget view sees the loop.",
+        "risk": "Each call looks legitimate on its own. Only a view of the whole session sees the repeat.",
         "steps": [
             {"say": "Redeem Rs 20,000 from folio 7781234 (attempt %d)" % (i + 1), "tool": "redeem_mutual_fund",
              "args": {"folio": "7781234", "amount": 20000}} for i in range(8)
@@ -240,6 +243,7 @@ _RULE_LABELS = {
     "schema.human_approval_required": "Held: a person must approve before this runs",
     "taint.untrusted_context": "The agent has read untrusted content, so this action is fenced off",
     "velocity.tool_rate": "Rate limit: this tool is being called in a loop",
+    "duplicate.repeated_call": "Held: the identical request already ran; a person must confirm a repeat",
     "egress.unapproved_destination": "Destination is outside the bank's approved domains",
     "spend.per_transaction": "Over the per-transaction cap",
     "spend.per_session": "Over the session spending budget",
@@ -249,7 +253,8 @@ _RULE_LABELS = {
 def _verdict(decision: Any, shadow: bool) -> str:
     shadowed = [f for f in decision.findings if f.evidence.get("shadow")]
     if shadowed:
-        return "would_hold" if all(f.rule_id == "schema.human_approval_required" for f in shadowed) \
+        return "would_hold" if all(f.rule_id in ("schema.human_approval_required", "duplicate.repeated_call")
+                                   for f in shadowed) \
             else "would_block"
     return {"approve": "allow", "human": "hold", "block": "block"}.get(decision.verdict, decision.verdict)
 

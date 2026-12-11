@@ -36,7 +36,7 @@ from .approvals import (
 )
 from .db import Database
 from .firewall import redact
-from .types import Action, Context, Decision, FirewallBlock, Principal
+from .types import APPROVAL_RULES, Action, Context, Decision, FirewallBlock, Principal
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -245,7 +245,7 @@ class DurableApprovalQueue(ApprovalQueue):
             recheck = fw.inspect(req.tool, req.arguments, ctx=ctx)
             if recheck.blocked and not needs_human(recheck):
                 hard = [f for f in recheck.findings
-                        if f.action is Action.BLOCK and f.rule_id != APPROVAL_ONLY_RULE]
+                        if f.action is Action.BLOCK and f.rule_id not in APPROVAL_RULES]
                 why = "; ".join("[%s] %s" % (f.rule_id, f.message) for f in hard)
                 req.status, req.decided_by = ApprovalStatus.REJECTED, "fairewall"
                 req.note = "Approved by %s, but the policy now blocks it: %s" % (reviewer, why)

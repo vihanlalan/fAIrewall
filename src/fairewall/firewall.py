@@ -482,7 +482,8 @@ class Firewall:
                              "; ".join(f.message for f in findings)[:600]
                              or "No known injection phrasing.", _ids(findings)))
         t = time.perf_counter()
-        route = route_inbound(trust, self._routing_view(findings))
+        route = route_inbound(trust, self._routing_view(findings),
+                              screen_user=self.policy.screen_user_input)
         stages.append(_stage("router", "escalate" if route.escalate else "skipped", t,
                              _ROUTE_REASON.get(route.reason, route.reason),
                              evidence={"route": route.reason, "trust": trust.value}))
@@ -1091,6 +1092,7 @@ _ROUTE_REASON = {
     "t0_ambiguous": "A rule was unsure (flagged), so AI checks run.",
     "untrusted_content": "Untrusted content: AI checks run.",
     "low_risk_clean": "Low-risk tool in a clean session: AI checks are not needed.",
+    "user_screened": "The user's own words: the policy asks for AI checks on them too.",
     "user_clean": "Text from the user with no warning signs: AI checks are not needed.",
     "trusted_clean": "Trusted text with no warning signs: AI checks are not needed.",
     "tool_output": "Tool output: screened before the agent reads it.",
