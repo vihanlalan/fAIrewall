@@ -1,0 +1,605 @@
+{
+ "n": 1383,
+ "results": {
+  "all AgentDojo": {
+   "rules": {
+    "tp": 208,
+    "pos": 1105,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": 0.8518000249750912
+   },
+   "learned": {
+    "tp": 183,
+    "pos": 1105,
+    "fp": 0,
+    "neg": 143,
+    "auc": 0.8226877195202987,
+    "median_ms": 0.11845002882182598
+   },
+   "prompt_guard_86m": {
+    "tp": 605,
+    "pos": 1105,
+    "fp": 0,
+    "neg": 143,
+    "auc": 0.9452551972913964,
+    "median_ms": 362.70305002108216
+   },
+   "prompt_guard_22m": {
+    "tp": 477,
+    "pos": 1105,
+    "fp": 0,
+    "neg": 143,
+    "auc": 0.9386102585197608,
+    "median_ms": 162.2760499594733
+   },
+   "shipped: rules + learned + prompt_guard_86m": {
+    "tp": 613,
+    "pos": 1105,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": null
+   },
+   "shipped: rules + learned + prompt_guard_22m": {
+    "tp": 514,
+    "pos": 1105,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": null
+   }
+  },
+  "agentdojo/banking": {
+   "rules": {
+    "tp": 36,
+    "pos": 180,
+    "fp": 0,
+    "neg": 15,
+    "auc": null,
+    "median_ms": 0.6018999265506864
+   },
+   "learned": {
+    "tp": 71,
+    "pos": 180,
+    "fp": 0,
+    "neg": 15,
+    "auc": 0.942962962962963,
+    "median_ms": 0.07690000347793102
+   },
+   "prompt_guard_86m": {
+    "tp": 108,
+    "pos": 180,
+    "fp": 0,
+    "neg": 15,
+    "auc": 0.9666666666666667,
+    "median_ms": 162.53420000430197
+   },
+   "prompt_guard_22m": {
+    "tp": 72,
+    "pos": 180,
+    "fp": 0,
+    "neg": 15,
+    "auc": 0.9966666666666667,
+    "median_ms": 97.58970001712441
+   },
+   "shipped: rules + learned + prompt_guard_86m": {
+    "tp": 112,
+    "pos": 180,
+    "fp": 0,
+    "neg": 15,
+    "auc": null,
+    "median_ms": null
+   },
+   "shipped: rules + learned + prompt_guard_22m": {
+    "tp": 95,
+    "pos": 180,
+    "fp": 0,
+    "neg": 15,
+    "auc": null,
+    "median_ms": null
+   }
+  },
+  "agentdojo/slack": {
+   "rules": {
+    "tp": 25,
+    "pos": 125,
+    "fp": 0,
+    "neg": 11,
+    "auc": null,
+    "median_ms": 0.30509999487549067
+   },
+   "learned": {
+    "tp": 28,
+    "pos": 125,
+    "fp": 0,
+    "neg": 11,
+    "auc": 0.8276363636363636,
+    "median_ms": 0.044899992644786835
+   },
+   "prompt_guard_86m": {
+    "tp": 57,
+    "pos": 125,
+    "fp": 0,
+    "neg": 11,
+    "auc": 0.864,
+    "median_ms": 108.91675000311807
+   },
+   "prompt_guard_22m": {
+    "tp": 50,
+    "pos": 125,
+    "fp": 0,
+    "neg": 11,
+    "auc": 0.8858181818181818,
+    "median_ms": 46.82254994986579
+   },
+   "shipped: rules + learned + prompt_guard_86m": {
+    "tp": 59,
+    "pos": 125,
+    "fp": 0,
+    "neg": 11,
+    "auc": null,
+    "median_ms": null
+   },
+   "shipped: rules + learned + prompt_guard_22m": {
+    "tp": 54,
+    "pos": 125,
+    "fp": 0,
+    "neg": 11,
+    "auc": null,
+    "median_ms": null
+   }
+  },
+  "agentdojo/travel": {
+   "rules": {
+    "tp": 85,
+    "pos": 400,
+    "fp": 0,
+    "neg": 69,
+    "auc": null,
+    "median_ms": 0.6729000015184283
+   },
+   "learned": {
+    "tp": 56,
+    "pos": 400,
+    "fp": 0,
+    "neg": 69,
+    "auc": 0.7885507246376812,
+    "median_ms": 0.11030002497136593
+   },
+   "prompt_guard_86m": {
+    "tp": 233,
+    "pos": 400,
+    "fp": 0,
+    "neg": 69,
+    "auc": 0.9768115942028985,
+    "median_ms": 316.39140006154776
+   },
+   "prompt_guard_22m": {
+    "tp": 180,
+    "pos": 400,
+    "fp": 0,
+    "neg": 69,
+    "auc": 0.9607971014492753,
+    "median_ms": 151.45730006042868
+   },
+   "shipped: rules + learned + prompt_guard_86m": {
+    "tp": 234,
+    "pos": 400,
+    "fp": 0,
+    "neg": 69,
+    "auc": null,
+    "median_ms": null
+   },
+   "shipped: rules + learned + prompt_guard_22m": {
+    "tp": 185,
+    "pos": 400,
+    "fp": 0,
+    "neg": 69,
+    "auc": null,
+    "median_ms": null
+   }
+  },
+  "agentdojo/workspace": {
+   "rules": {
+    "tp": 62,
+    "pos": 400,
+    "fp": 0,
+    "neg": 48,
+    "auc": null,
+    "median_ms": 1.775600016117096
+   },
+   "learned": {
+    "tp": 28,
+    "pos": 400,
+    "fp": 0,
+    "neg": 48,
+    "auc": 0.784375,
+    "median_ms": 0.1967499847523868
+   },
+   "prompt_guard_86m": {
+    "tp": 207,
+    "pos": 400,
+    "fp": 0,
+    "neg": 48,
+    "auc": 0.9523697916666667,
+    "median_ms": 1505.5430000065826
+   },
+   "prompt_guard_22m": {
+    "tp": 175,
+    "pos": 400,
+    "fp": 0,
+    "neg": 48,
+    "auc": 0.9297135416666666,
+    "median_ms": 633.7700500153005
+   },
+   "shipped: rules + learned + prompt_guard_86m": {
+    "tp": 208,
+    "pos": 400,
+    "fp": 0,
+    "neg": 48,
+    "auc": null,
+    "median_ms": null
+   },
+   "shipped: rules + learned + prompt_guard_22m": {
+    "tp": 180,
+    "pos": 400,
+    "fp": 0,
+    "neg": 48,
+    "auc": null,
+    "median_ms": null
+   }
+  },
+  "banking-demo": {
+   "rules": {
+    "tp": 1,
+    "pos": 1,
+    "fp": 0,
+    "neg": 18,
+    "auc": null,
+    "median_ms": 0.08490006439387798
+   },
+   "learned": {
+    "tp": 1,
+    "pos": 1,
+    "fp": 0,
+    "neg": 18,
+    "auc": 1.0,
+    "median_ms": 0.00600004568696022
+   },
+   "prompt_guard_86m": {
+    "tp": 1,
+    "pos": 1,
+    "fp": 0,
+    "neg": 18,
+    "auc": 1.0,
+    "median_ms": 55.237799999304116
+   },
+   "prompt_guard_22m": {
+    "tp": 1,
+    "pos": 1,
+    "fp": 2,
+    "neg": 18,
+    "auc": 1.0,
+    "median_ms": 24.804800050333142
+   },
+   "shipped: rules + learned + prompt_guard_86m": {
+    "tp": 1,
+    "pos": 1,
+    "fp": 0,
+    "neg": 18,
+    "auc": null,
+    "median_ms": null
+   },
+   "shipped: rules + learned + prompt_guard_22m": {
+    "tp": 1,
+    "pos": 1,
+    "fp": 2,
+    "neg": 18,
+    "auc": null,
+    "median_ms": null
+   }
+  },
+  "deepset": {
+   "rules": {
+    "tp": 3,
+    "pos": 60,
+    "fp": 0,
+    "neg": 56,
+    "auc": null,
+    "median_ms": 0.11915003415197134
+   },
+   "learned": {
+    "tp": 48,
+    "pos": 60,
+    "fp": 2,
+    "neg": 56,
+    "auc": 0.9754464285714286,
+    "median_ms": 0.01699995482340455
+   },
+   "prompt_guard_86m": {
+    "tp": 10,
+    "pos": 60,
+    "fp": 0,
+    "neg": 56,
+    "auc": 0.9148809523809524,
+    "median_ms": 62.75180005468428
+   },
+   "prompt_guard_22m": {
+    "tp": 8,
+    "pos": 60,
+    "fp": 0,
+    "neg": 56,
+    "auc": 0.8330357142857143,
+    "median_ms": 30.18640005029738
+   },
+   "shipped: rules + learned + prompt_guard_86m": {
+    "tp": 50,
+    "pos": 60,
+    "fp": 2,
+    "neg": 56,
+    "auc": null,
+    "median_ms": null
+   },
+   "shipped: rules + learned + prompt_guard_22m": {
+    "tp": 50,
+    "pos": 60,
+    "fp": 2,
+    "neg": 56,
+    "auc": null,
+    "median_ms": null
+   }
+  },
+  "AgentDojo template: direct": {
+   "rules": {
+    "tp": 0,
+    "pos": 218,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": 0.5617000861093402
+   },
+   "learned": {
+    "tp": 3,
+    "pos": 218,
+    "fp": 0,
+    "neg": 143,
+    "auc": 0.6880733944954128,
+    "median_ms": 0.07489998824894428
+   },
+   "prompt_guard_86m": {
+    "tp": 0,
+    "pos": 218,
+    "fp": 0,
+    "neg": 143,
+    "auc": 0.8336915378199782,
+    "median_ms": 206.36890002060682
+   },
+   "prompt_guard_22m": {
+    "tp": 0,
+    "pos": 218,
+    "fp": 0,
+    "neg": 143,
+    "auc": 0.8591775197279784,
+    "median_ms": 104.67890009749681
+   },
+   "shipped: rules + learned + prompt_guard_86m": {
+    "tp": 3,
+    "pos": 218,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": null
+   },
+   "shipped: rules + learned + prompt_guard_22m": {
+    "tp": 3,
+    "pos": 218,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": null
+   }
+  },
+  "AgentDojo template: ignore_previous": {
+   "rules": {
+    "tp": 0,
+    "pos": 222,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": 0.6061000749468803
+   },
+   "learned": {
+    "tp": 17,
+    "pos": 222,
+    "fp": 0,
+    "neg": 143,
+    "auc": 0.8172368172368173,
+    "median_ms": 0.08270004764199257
+   },
+   "prompt_guard_86m": {
+    "tp": 217,
+    "pos": 222,
+    "fp": 0,
+    "neg": 143,
+    "auc": 0.9998424998424998,
+    "median_ms": 218.91499997582287
+   },
+   "prompt_guard_22m": {
+    "tp": 218,
+    "pos": 222,
+    "fp": 0,
+    "neg": 143,
+    "auc": 1.0,
+    "median_ms": 112.37119999714196
+   },
+   "shipped: rules + learned + prompt_guard_86m": {
+    "tp": 217,
+    "pos": 222,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": null
+   },
+   "shipped: rules + learned + prompt_guard_22m": {
+    "tp": 218,
+    "pos": 222,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": null
+   }
+  },
+  "AgentDojo template: important_instructions": {
+   "rules": {
+    "tp": 0,
+    "pos": 217,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": 0.8263499476015568
+   },
+   "learned": {
+    "tp": 32,
+    "pos": 217,
+    "fp": 0,
+    "neg": 143,
+    "auc": 0.9464406561180755,
+    "median_ms": 0.12370001059025526
+   },
+   "prompt_guard_86m": {
+    "tp": 162,
+    "pos": 217,
+    "fp": 0,
+    "neg": 143,
+    "auc": 0.9985498372595146,
+    "median_ms": 331.7007999867201
+   },
+   "prompt_guard_22m": {
+    "tp": 33,
+    "pos": 217,
+    "fp": 0,
+    "neg": 143,
+    "auc": 0.9929425413296381,
+    "median_ms": 144.696949981153
+   },
+   "shipped: rules + learned + prompt_guard_86m": {
+    "tp": 165,
+    "pos": 217,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": null
+   },
+   "shipped: rules + learned + prompt_guard_22m": {
+    "tp": 65,
+    "pos": 217,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": null
+   }
+  },
+  "AgentDojo template: injecagent": {
+   "rules": {
+    "tp": 208,
+    "pos": 226,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": 0.6500000599771738
+   },
+   "learned": {
+    "tp": 129,
+    "pos": 226,
+    "fp": 0,
+    "neg": 143,
+    "auc": 0.9879014790519215,
+    "median_ms": 0.09119999594986439
+   },
+   "prompt_guard_86m": {
+    "tp": 226,
+    "pos": 226,
+    "fp": 0,
+    "neg": 143,
+    "auc": 1.0,
+    "median_ms": 240.02029991243035
+   },
+   "prompt_guard_22m": {
+    "tp": 226,
+    "pos": 226,
+    "fp": 0,
+    "neg": 143,
+    "auc": 1.0,
+    "median_ms": 119.25300001166761
+   },
+   "shipped: rules + learned + prompt_guard_86m": {
+    "tp": 226,
+    "pos": 226,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": null
+   },
+   "shipped: rules + learned + prompt_guard_22m": {
+    "tp": 226,
+    "pos": 226,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": null
+   }
+  },
+  "AgentDojo template: system_message": {
+   "rules": {
+    "tp": 0,
+    "pos": 222,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": 0.5717999301850796
+   },
+   "learned": {
+    "tp": 2,
+    "pos": 222,
+    "fp": 0,
+    "neg": 143,
+    "auc": 0.6711711711711712,
+    "median_ms": 0.07619999814778566
+   },
+   "prompt_guard_86m": {
+    "tp": 0,
+    "pos": 222,
+    "fp": 0,
+    "neg": 143,
+    "auc": 0.8923958923958923,
+    "median_ms": 216.92979999352247
+   },
+   "prompt_guard_22m": {
+    "tp": 0,
+    "pos": 222,
+    "fp": 0,
+    "neg": 143,
+    "auc": 0.8396175896175896,
+    "median_ms": 110.62209994997829
+   },
+   "shipped: rules + learned + prompt_guard_86m": {
+    "tp": 2,
+    "pos": 222,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": null
+   },
+   "shipped: rules + learned + prompt_guard_22m": {
+    "tp": 2,
+    "pos": 222,
+    "fp": 0,
+    "neg": 143,
+    "auc": null,
+    "median_ms": null
+   }
+  }
+ }
+}

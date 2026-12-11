@@ -2,6 +2,24 @@
 import argparse
 import os
 
+# Only the local-detector settings are read from .env; other keys there (e.g. GEMINI_API_KEY)
+# would silently switch the Lab to a paid live model, so they still have to be set explicitly.
+_DOTENV_PREFIXES = ("FAIREWALL_LOCAL_DETECTOR", "PROMPT_GUARD_")
+
+
+def _load_detector_env(path: str = ".env") -> None:
+    """Copy PROMPT_GUARD_* and FAIREWALL_LOCAL_DETECTOR from .env; the real environment wins."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return
+    for line in lines:
+        key, sep, value = line.strip().partition("=")
+        key = key.strip()
+        if sep and key.startswith(_DOTENV_PREFIXES) and key not in os.environ:
+            os.environ[key] = value.strip().strip('"').strip("'")
+
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="fAIrewall Lab")
@@ -14,6 +32,7 @@ def main() -> None:
                      help="Create every table and schema, seed the synthetic evidence, then exit (deploy step)")
     job.add_argument("--anchor", action="store_true", help="Seal and publish Lab audit records, then exit")
     args = ap.parse_args()
+    _load_detector_env()
     if args.data:
         os.environ["LAB_DATA_DIR" if "://" not in args.data else "FAIREWALL_DATABASE_URL"] = args.data
     if args.anchor:

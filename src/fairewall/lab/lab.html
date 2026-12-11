@@ -152,6 +152,7 @@ function renderChips() {
   const c = [];
   c.push(`<span class="chip ${status.gemini ? "on" : ""}">Gemini: ${esc(status.gemini || "recorded only")}</span>`);
   c.push(`<span class="chip ${status.model_armor ? "on" : ""}">Model Armor: ${status.model_armor ? "live" : "not configured"}</span>`);
+  if (status.local_detector) c.push(`<span class="chip on">Prompt Guard (local): ${esc(status.local_detector.model || "configured")}${status.local_detector.error ? " — error" : ""}</span>`);
   c.push(`<span class="chip">Policy ${esc(status.policy.version)} · ${esc(status.policy.fingerprint.slice(0,12))}</span>`);
   c.push(`<span class="chip">${esc(status.environment)}</span>`);
   $("#chips").innerHTML = c.join("");
@@ -299,7 +300,7 @@ async function renderInbox(el) {
 }
 const STAGE_NAMES = {kill_switch:"Kill switch", canary:"Canaries", rules:"Rules", baseline:"Action baseline", router:"Router", detector:"Detector", sampling:"Proof of Sampling", memory:"Threat memory", verdict:"Verdict", provenance:"Provenance"};
 function stageRow(s) {
-  const name = s.stage === "detector" ? (s.detector === "model_armor" ? "Model Armor" : "Detector: " + s.detector) : (STAGE_NAMES[s.stage] || s.stage);
+  const name = s.stage === "detector" ? (s.detector === "model_armor" ? "Model Armor" : s.detector === "prompt_guard" ? "Prompt Guard (local)" : "Detector: " + s.detector) : (STAGE_NAMES[s.stage] || s.stage);
   let extra = "";
   if (s.score != null) extra += ` <span class="mono">score ${esc(s.score)}</span>`;
   if (s.provenance) extra += ` <span class="tag">${esc(s.provenance)}</span>`;

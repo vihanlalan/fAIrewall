@@ -176,6 +176,7 @@ class Lab:
     """Everything the Lab app needs, behind methods that enforce workspace ownership."""
 
     def __init__(self, data: Any, *, live_client: Any = None, model_armor: Optional[Detector] = None,
+                 local_detector: Optional[Detector] = None,
                  gateway_urls: Optional[Dict[str, str]] = None, gateway_key: str = "",
                  anchor_backends: Optional[List[Any]] = None, limits: Optional[Dict[str, int]] = None,
                  environment: str = "local") -> None:
@@ -197,6 +198,8 @@ class Lab:
         self.sampler = SourceSampler(self.loc("sources"))
         self.learned = LearnedDetector()
         self.armor = model_armor
+        # A local model (Llama Prompt Guard 2): no quota, nothing leaves the host.
+        self.local_detector = local_detector
         self.ledger = SandboxLedger(self.loc("shop"))
         self.control = ControlStore(self.loc("control"))
         self.live = live_client
@@ -338,6 +341,8 @@ class Lab:
     def _firewall_for(self, principal: Principal) -> Firewall:
         ws = self.ws_of(principal.id)
         detectors: List[Detector] = [self.learned]
+        if self.local_detector is not None:
+            detectors.append(self.local_detector)
         if self.armor is not None:
             detectors.append(QuotaDetector(self.armor, lambda: self.take(ws, "armor")))
         return Firewall(self.policy_for(ws) if ws else self.base_policy, audit=self.audit, detectors=detectors,
@@ -953,7 +958,7 @@ class Lab:
         sql = "SELECT event, gateway, stages, ms, evidence FROM trace WHERE event IN ('submit','review','screen','proposal')"
         with self.lab_db.transaction() as db:
             rows = list(db.execute(sql + " ORDER BY seq DESC LIMIT 5000"))
-        policy_ms, gemini_ms, armor_ms, armor_cached = [], [], [], 0
+        policy_ms, gemini_ms, armor_ms, armor_cached, local_ms = [], [], [], 0, []
         for r in rows:
             if r["event"] == "proposal":
                 ev = json.loads(r["evidence"])
@@ -963,6 +968,8 @@ class Lab:
             if r["ms"] is not None:
                 policy_ms.append(float(r["ms"]))
             for s in json.loads(r["stages"]):
+                if s.get("detector") == "prompt_guard" and s.get("ms") is not None:
+                    local_ms.append(float(s["ms"]))
                 if s.get("detector") == "model_armor" and s.get("ms") is not None:
                     if s.get("provenance") == "cached":
                         armor_cached += 1
@@ -971,17 +978,37 @@ class Lab:
         return {"environment": self.environment, "measured": {
                     "policy_decision_ms (includes any detector time)": _ms(policy_ms),
                     "gemini_ms (live runs)": _ms(gemini_ms), "model_armor_ms (live calls)": _ms(armor_ms),
-                    "model_armor_cached_hits": armor_cached},
+                    "model_armor_cached_hits": armor_cached, "prompt_guard_ms (local)": _ms(local_ms)},
                 "limits": [{"layer": a, "limit": b} for a, b in fx.HONEST_LIMITS]}
 
     def status(self) -> Dict[str, Any]:
         return {"environment": self.environment, "build": (os.environ.get("VERCEL_GIT_COMMIT_SHA") or os.environ.get("K_REVISION") or "local")[:12], "gemini": getattr(self.live, "backend", None) if self.live else None,
                 "gemini_model": getattr(self.live, "model", None) if self.live else None,
                 "model_armor": getattr(self.armor, "template", None) if self.armor else None,
+                "local_detector": (self.local_detector.status() if hasattr(self.local_detector, "status")
+                                   else {"name": self.local_detector.name}) if self.local_detector else None,
                 "gateways": [{"name": g.name, "mode": g.mode} for g in self.gateways],
                 "anchor_backends": [b.name for b in self.anchorer.backends],
                 "database": redact_url(self.data), "policy": {"version": self.base_policy.version,
                                                                "fingerprint": self.base_policy.fingerprint()}}
+
+
+def _local_detector_from_env() -> Optional[Detector]:
+    """FAIREWALL_LOCAL_DETECTOR=prompt_guard with PROMPT_GUARD_DIR or PROMPT_GUARD_URL (+ _SHA256).
+
+    Building it loads nothing. PROMPT_GUARD_PRELOAD=1 loads the model in a background thread at
+    start-up so the first screened call does not pay for it; that thread never touches the database.
+    """
+    from ..integrations.prompt_guard import PromptGuardDetector
+    det = PromptGuardDetector.from_env()
+    if det is not None and os.environ.get("PROMPT_GUARD_PRELOAD", "").strip() in ("1", "true", "yes"):
+        def preload() -> None:
+            try:
+                det.load()
+            except Exception:
+                pass  # recorded in det.error and shown on /api/status; calls fail closed per policy
+        threading.Thread(target=preload, name="prompt-guard-preload", daemon=True).start()
+    return det
 
 
 def _data_from_env() -> str:
@@ -1070,11 +1097,12 @@ def from_env() -> Lab:
     if os.environ.get("MODEL_ARMOR_TEMPLATE"):
         from ..integrations.model_armor import ModelArmorDetector
         armor = ModelArmorDetector(os.environ["MODEL_ARMOR_TEMPLATE"].strip())
+    local = _local_detector_from_env()
     gateways = {}
     for name, var in (("gateway-a", "LAB_GATEWAY_A_URL"), ("gateway-b", "LAB_GATEWAY_B_URL")):
         if os.environ.get(var):
             gateways[name] = os.environ[var]
-    return Lab(data, live_client=live, model_armor=armor, gateway_urls=gateways,
+    return Lab(data, live_client=live, model_armor=armor, local_detector=local, gateway_urls=gateways,
                gateway_key=os.environ.get("FAIREWALL_API_KEY", ""),
                anchor_backends=_anchor_backends_from_env(verify=True) or None,
                limits=_limits_from_env(),

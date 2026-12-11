@@ -83,3 +83,6 @@ examples/refunds/.env
 .vercel/
 .env.local
 .env*.local
+
+# Exported Prompt Guard models (licensed, large): host them, never commit them
+/models/

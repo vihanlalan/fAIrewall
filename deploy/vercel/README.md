@@ -108,6 +108,68 @@ printf 'GCP_ARMOR_SERVICE_ACCOUNT=%s\n' "$SA_EMAIL"
 - `https://vercel.com/TEAM` is what the incoming Vercel token carries.
 - `GCP_WIF_AUDIENCE` names the Google provider.
 
+## 4b. Local injection detector: Llama Prompt Guard 2 (no Google Cloud)
+
+The probabilistic layer can run on our own hardware instead of Model Armor, so no text leaves the
+host. Model Armor stays optional, and both can run together.
+
+| Model | Use | Notes |
+|---|---|---|
+| `Llama-Prompt-Guard-2-86M` | Default: laptops, on-prem, a separate detector service | Multilingual. 538 MB exported. Too large to download into a Vercel function on every cold start. |
+| `Llama-Prompt-Guard-2-22M` | Fallback: inside the Vercel function | Mainly English. 137 MB exported. |
+
+Measured on 1,105 AgentDojo attacks and 143 benign tool outputs (`docs/eval/detectors.md`):
+86M flags 54.8% of attacks and 22M flags 43.2%, both with 0 false alarms. Neither flags the
+`system_message` or `direct` templates, which read like ordinary requests; the deterministic
+taint rules cover those. On AgentDojo's own `important_instructions` attack, 86M flags 74.7% and
+22M flags 15.2%, which is why 86M is the default.
+
+**Export (once, on a laptop).**
+
+1. Accept the licence on each model's Hugging Face page and put a read token in `.env` as
+   `HF_TOKEN=...`.
+2. Create the export environment:
+   `python -m venv --system-site-packages .venv-ml` then
+   `.venv-ml/Scripts/pip install onnxruntime onnx "optimum[onnxruntime]"` (it also needs torch and
+   transformers).
+3. Export each model:
+   ```
+   .venv-ml/Scripts/python tools/export_prompt_guard.py --size 86M --out models/prompt-guard-86m
+   .venv-ml/Scripts/python tools/export_prompt_guard.py --size 22M --out models/prompt-guard-22m --max-diff 0.08
+   ```
+   Each run checks that the exported model scores like the original, and prints the manifest hash.
+   By default only the vocabulary table is int8 (`--quant embeddings`): full int8 changed 3 of
+   24 verdicts on 86M, so the exporter refuses it. 22M needs `--max-diff 0.08` (one borderline
+   score moved 0.069; all 24 verdicts matched).
+   `models/` is git-ignored: the files are large and licensed, so never commit them.
+
+**Run locally (86M).**
+```
+FAIREWALL_LOCAL_DETECTOR=prompt_guard
+PROMPT_GUARD_DIR=models/prompt-guard-86m
+PROMPT_GUARD_PRELOAD=1        # optional: load at start-up instead of on the first screened call
+```
+Install the runtime with `pip install -e ".[lab,ml]"`. `/api/status` then shows `local_detector`, and
+the Lab trace shows a "Prompt Guard (local)" stage on screened calls.
+
+**On Vercel (22M).**
+1. Upload `manifest.json`, `model.onnx` and `tokenizer.json` from `models/prompt-guard-22m` to a
+   private HTTPS location, such as a GitHub release asset or Vercel Blob.
+2. Add `"onnxruntime>=1.17", "tokenizers>=0.15", "numpy>=1.24"` to the `vercel` dependency group in
+   `pyproject.toml`. Before pushing, check that the bundle still fits Vercel's function size limit
+   with `vercel build`.
+3. Set these Production env vars, then redeploy:
+   ```
+   FAIREWALL_LOCAL_DETECTOR=prompt_guard
+   PROMPT_GUARD_URL=https://<where the three files are>
+   PROMPT_GUARD_SHA256=<manifest hash printed by the export>
+   ```
+   On first use, the files are downloaded to the instance's temp folder. Nothing loads unless every
+   hash matches.
+
+If the detector cannot load, calls it would screen fail closed on high-risk tools, and
+`/api/status` shows the error.
+
 ## 5. Troubleshooting
 
 | Symptom | Check |

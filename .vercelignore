@@ -19,3 +19,4 @@ examples
 tools
 benchmark_suite.py
 scratch_*.py
+/models
