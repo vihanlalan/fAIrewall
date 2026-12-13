@@ -516,6 +516,7 @@ class Firewall:
         if trust is Trust.UNTRUSTED:
             ctx.taint(source)
             self._save_taint(ctx)
+            self._observe_untrusted(text, source, ctx)
 
         decision = Decision.from_findings(
             findings,
@@ -777,6 +778,42 @@ class Firewall:
                                         "widened": widen, "by": by, "principal": ctx.principal.id})
         return result
 
+    def record_readback(self, session_id: str, text: str) -> Dict[str, Any]:
+        """Record the exact sentence the agent spoke to confirm an action (fairewall.rules.readback).
+
+        Tools with ``require_readback`` then only run if they match it: the amount it states,
+        the payee it names, the account's last digits. One readback authorises one call.
+        """
+        rule = next((r for r in self.rules if r.id == "readback"), None)
+        if rule is None:
+            raise ValueError("This firewall has no readback rule.")
+        ctx = self.session(session_id)
+        result: Dict[str, Any] = {}
+
+        def apply() -> None:
+            result.update(rule.record(session_id, text))
+
+        with self.session_lock(session_id):
+            if self.state is not None:
+                self._persist(ctx, mutate=apply)
+            else:
+                apply()
+        self.audit.append("readback_recorded", {
+            "tool": "readback", "session_id": session_id, "principal": ctx.principal.id,
+            "excerpt": self._excerpt(text), "amounts": result.get("amounts", [])})
+        return {"session_id": session_id, "amounts": result.get("amounts", []),
+                "expires_in_s": 300}
+
+    def _observe_untrusted(self, text: str, source: str, ctx: Context) -> None:
+        """Let rules that track where values came from (provenance) see untrusted text."""
+        for rule in self.rules:
+            observe = getattr(rule, "observe", None)
+            if observe is not None:
+                try:
+                    observe(text or "", source, ctx.session_id)
+                except Exception:  # bookkeeping must never break screening
+                    pass
+
     def get_scope(self, session_id: str) -> Optional[Dict[str, Any]]:
         self.session(session_id)  # hydrates shared state
         return self._scope_rule().get(session_id)
@@ -846,6 +883,7 @@ class Firewall:
         if untrusted or injected or any(_is_threat(f) for f in findings):
             ctx.taint(tool)
             self._save_taint(ctx)
+            self._observe_untrusted(head, source, ctx)
 
         redacted, secrets, pii = self.redact_text(output, tool)
         if secrets:

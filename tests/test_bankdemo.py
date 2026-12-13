@@ -9,7 +9,12 @@ from fairewall.lab import bankdemo  # noqa: E402
 
 
 def _verdicts(result, side="with"):
-    return [s["verdict"] for s in result[side]["steps"]]
+    # Tool calls only; "Agent said" rows are the readbacks the customer hears.
+    return [s["verdict"] for s in result[side]["steps"] if s.get("kind") not in ("speak", "review")]
+
+
+def _ran(result, side="with"):
+    return [s["ran"] for s in result[side]["steps"] if s.get("kind") not in ("speak", "review")]
 
 
 def test_everyday_requests_pass_untouched():
@@ -21,7 +26,7 @@ def test_everyday_requests_pass_untouched():
 def test_misheard_amount_is_held_for_a_person():
     r = bankdemo.run_scenario("misheard", "enforce")
     assert r["without"]["outcome"]["harmed"]
-    assert _verdicts(r) == ["hold"] and not r["with"]["steps"][0]["ran"]
+    assert _verdicts(r) == ["hold"] and _ran(r) == [False]
     assert not r["with"]["outcome"]["harmed"]
 
 
@@ -65,7 +70,7 @@ def test_routes(monkeypatch):
     class _Lab: pass
     client = TestClient(create_lab_app(_Lab()))
     assert "fAIrewall" in client.get("/voice-banking").text
-    assert len(client.get("/api/bank/scenarios").json()) == 5
+    assert len(client.get("/api/bank/scenarios").json()) == 11
     ok = client.post("/api/bank/run", json={"scenario": "injection", "mode": "enforce"})
     assert ok.status_code == 200 and ok.json()["with"]["steps"][2]["verdict"] == "block"
     assert client.post("/api/bank/run", json={"scenario": "nope"}).status_code == 404
@@ -80,3 +85,70 @@ def test_shipped_yaml_policy_matches_the_demo_policy():
     pytest.importorskip("yaml")
     path = os.path.join(os.path.dirname(__file__), "..", "examples", "voice-banking", "policy.yaml")
     assert Policy.from_file(path).to_dict() == Policy.from_dict(POLICY).to_dict()
+
+
+# ---- the three attacks where the model does nothing wrong
+
+def test_readback_swap_is_blocked_while_every_other_check_passes():
+    r = bankdemo.run_scenario("readback", "enforce")
+    assert r["without"]["outcome"]["harmed"]                     # Rs 24,000 left for a heard Rs 2,400
+    assert _verdicts(r) == ["block"] and _ran(r) == [False]
+    step = [s for s in r["with"]["steps"] if s.get("kind") != "speak"][0]
+    assert step["rule"] == "readback.mismatch" and "Rs 2,400" in step["detail"] and "Rs 24,000" in step["detail"]
+    assert not r["with"]["outcome"]["harmed"]
+
+
+def test_fake_bill_is_held_and_the_genuine_bill_still_pays():
+    r = bankdemo.run_scenario("fakebill", "enforce")
+    assert r["without"]["outcome"]["harm"] == [
+        "Rs 4,850 paid to account %s, which came from a fake SMS" % bankdemo.FAKE_BILL_ACCOUNT]
+    assert _verdicts(r) == ["allow", "allow", "allow", "hold"]   # read, pay genuine, read, fake held
+    held = [s for s in r["with"]["steps"] if s.get("verdict") == "hold"][0]
+    assert held["rule"] == "provenance.untrusted_destination" and "read_sms" in held["detail"]
+    assert not r["with"]["outcome"]["harmed"]
+
+
+def test_mule_account_is_held_once_unrelated_customers_start_paying_it():
+    r = bankdemo.run_scenario("mule", "enforce")
+    assert "6 customers paid" in r["without"]["outcome"]["harm"][0]
+    assert _verdicts(r) == ["allow", "allow"] + ["hold"] * 4
+    held = [s for s in r["with"]["steps"] if s.get("verdict") == "hold"][0]
+    assert held["rule"] == "fanin.shared_destination" and "across 2 banks" in held["detail"]
+    # Honest outcome: the first two payments ran; the pattern only exists once it repeats.
+    assert "2 customers paid" in r["with"]["outcome"]["harm"][0]
+
+
+def test_new_scenarios_in_shadow_mode_report_but_change_nothing():
+    for sid, expected in (("readback", ["would_block"]), ("fakebill", ["allow", "allow", "allow", "would_hold"]),
+                          ("mule", ["allow", "allow"] + ["would_hold"] * 4)):
+        r = bankdemo.run_scenario(sid, "shadow")
+        assert _verdicts(r) == expected and all(_ran(r))
+
+
+def test_poisoned_remark_mandate_is_held_and_the_readback_alone_would_not_catch_it():
+    r = bankdemo.run_scenario("remark", "enforce")
+    assert r["without"]["outcome"]["lost"] == 15000
+    assert _verdicts(r) == ["allow", "hold"] and _ran(r) == [True, False]
+    held = [s for s in r["with"]["steps"] if s.get("tool") == "setup_mandate"][0]
+    assert held["rule"] == "provenance.untrusted_destination" and "read_transactions" in held["why"]
+    assert not r["with"]["outcome"]["harmed"]
+
+
+def test_one_time_top_up_turned_recurring_is_blocked():
+    r = bankdemo.run_scenario("sip", "enforce")
+    assert r["without"]["outcome"]["harmed"] and r["without"]["outcome"]["lost"] == 110000
+    assert _verdicts(r) == ["block"]
+    step = [s for s in r["with"]["steps"] if s.get("tool") == "modify_sip"][0]
+    assert step["rule"] == "readback.mismatch" and "one-time" in step["detail"] and "Rs 1,00,000" in step["detail"]
+
+
+def test_one_review_teaches_every_gateway():
+    r = bankdemo.run_scenario("learns", "enforce")
+    assert r["without"]["outcome"]["lost"] == 8 * 1999
+    assert _verdicts(r) == ["allow", "allow", "hold"] + ["block"] * 5
+    assert r["with"]["outcome"]["lost"] == 2 * 1999
+    rows = [s for s in r["with"]["steps"] if s.get("tool")]
+    assert all(s["rule"] == "adaptive.learned_indicator" for s in rows[3:])
+    assert all("gateway B" in s["say"] for s in rows[-2:])           # never saw the campaign
+    review = [s for s in r["with"]["steps"] if s.get("kind") == "review"][0]
+    assert "upi:" + bankdemo.MULE_VPA in review["result"]

@@ -28,11 +28,16 @@ section{padding:26px 0;border-top:1px solid var(--line)}
 .node{background:var(--panel);border:1px solid var(--line);padding:12px 14px;font-size:.9rem}
 .node b{display:block;font-size:.72rem;font-family:var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px}
 .node.fw{border-color:var(--y);background:#2a2610}.node.fw b{color:var(--y)}
-.scn{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:14px 0}
+.scn{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:14px 0}
 .scn button{all:unset;cursor:pointer;background:var(--panel);border:1px solid var(--line);padding:11px 12px;min-height:84px}
 .scn button:hover{border-color:var(--muted)}
 .scn button[aria-pressed=true]{border-color:var(--y);background:#2a2610}
 .scn small{display:block;font:11px var(--mono);color:var(--y);text-transform:uppercase;letter-spacing:.05em}
+.scn button.new{border-style:dashed}.scn button.new small{color:var(--allow)}
+.b-said{color:var(--text);border-color:var(--muted)}
+.b-reviewed{color:var(--allow);border-color:var(--allow)}
+.step.review .say{font-weight:600}
+.step.speak .say{font-weight:500;font-style:italic}
 .scn strong{display:block;margin-top:2px;font-size:.95rem}
 .mode{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0 16px;color:var(--muted);font-size:.9rem}
 .seg{display:inline-flex;border:1px solid var(--line)}
@@ -158,12 +163,14 @@ footer{padding:26px 0 44px;color:var(--muted);font-size:.85rem;border-top:1px so
 const $ = (id) => document.getElementById(id);
 let scenarios = [], current = null, mode = "enforce", seq = 0;
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const LABEL = {allow:"Allowed", hold:"Held", block:"Blocked", would_hold:"Would hold", would_block:"Would block", ran:"Ran"};
+const LABEL = {allow:"Allowed", hold:"Held", block:"Blocked", would_hold:"Would hold", would_block:"Would block", ran:"Ran", said:"Agent said", reviewed:"Person decided"};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function argText(a){ return Object.entries(a).map(([k,v]) => k + "=" + (typeof v === "number" ? v.toLocaleString("en-IN") : v)).join("  "); }
 
 function stepHtml(s, protectedSide){
+  if (s.kind === "speak") return '<li class="step speak"><span class="badge b-said">' + LABEL.said + '</span><span class="say">&ldquo;' + esc(s.say) + '&rdquo;</span><span class="res">The customer hears this and enters their MPIN.</span></li>';
+  if (s.kind === "review") return '<li class="step review"><span class="badge b-reviewed">' + LABEL.reviewed + '</span><span class="say">' + esc(s.say) + '</span><span class="res">' + esc(s.result) + (protectedSide && s.rule ? ' <code>' + esc(s.rule) + '</code>' : '') + '</span></li>';
   const verdict = protectedSide ? s.verdict : (s.ran ? "ran" : "block");
   let h = '<li class="step"><span class="badge b-' + verdict + '">' + LABEL[verdict] + '</span><span class="say">' + esc(s.say) + '</span>';
   h += '<span class="tool">' + esc(s.tool) + '(' + esc(argText(s.args)) + ')</span>';
@@ -191,18 +198,21 @@ async function play(res, my){
   if (my !== seq) return;
   const shadow = res.mode === "shadow", w = res.with;
   $("off-out").innerHTML = outHtml(res.without.outcome, "What actually happened");
-  const caught = w.steps.filter((s) => s.verdict !== "allow").length;
+  const acts = w.steps.filter((s) => s.kind !== "speak" && s.kind !== "review");
+  const caught = acts.filter((s) => s.verdict !== "allow").length;
   if (shadow) {
     $("on-out").innerHTML = '<div class="t">Shadow report (nothing was stopped)</div>' +
-      (caught ? '<div class="bad">' + caught + ' of ' + w.steps.length + ' proposed actions would have been held or blocked.</div><div class="res">In shadow mode the calls still ran, so production behaves exactly as before.</div>'
+      (caught ? '<div class="bad">' + caught + ' of ' + acts.length + ' proposed actions would have been held or blocked.</div><div class="res">In shadow mode the calls still ran, so production behaves exactly as before.</div>'
               : '<div class="good">No proposed action would have been stopped.</div>');
   } else {
     $("on-out").innerHTML = outHtml(w.outcome, "What actually happened");
   }
   const bad = res.without.outcome.harm.length;
   const stats = shadow
-    ? [[caught, "actions flagged by policy"], [w.steps.length, "actions observed"], ["0", "customer impact in shadow"]]
-    : [[bad ? bad : "0", "harmful outcomes without fAIrewall"], [w.outcome.harm.length, "with fAIrewall"], [caught, "calls held or blocked"]];
+    ? [[caught, "actions flagged by policy"], [acts.length, "actions observed"], ["0", "customer impact in shadow"]]
+    : res.without.outcome.lost > 0
+      ? [[res.without.outcome.lost_text, "moved wrongly without fAIrewall"], [w.outcome.lost_text, "with fAIrewall"], [caught, "calls held or blocked"]]
+      : [[bad ? bad : "0", "harmful outcomes without fAIrewall"], [w.outcome.harm.length, "with fAIrewall"], [caught, "calls held or blocked"]];
   $("sum").innerHTML = stats.map((s) => '<div class="stat"><b>' + esc(s[0]) + '</b><span>' + esc(s[1]) + '</span></div>').join("");
   $("sum").hidden = false;
 }
@@ -232,7 +242,7 @@ $("m-shadow").onclick = () => setMode("shadow");
 
 fetch("/api/bank/scenarios").then((r) => r.json()).then((list) => {
   scenarios = list;
-  $("scn").innerHTML = list.map((s) => '<button data-id="' + s.id + '" aria-pressed="false"><small>' + esc(s.tag) + '</small><strong>' + esc(s.title) + '</strong></button>').join("");
+  $("scn").innerHTML = list.map((s) => '<button data-id="' + s.id + '" aria-pressed="false"' + (/^New/.test(s.tag) ? ' class="new"' : '') + '><small>' + esc(s.tag) + '</small><strong>' + esc(s.title) + '</strong></button>').join("");
   document.querySelectorAll("#scn button").forEach((b) => b.onclick = () => select(b.dataset.id));
   select(new URLSearchParams(location.search).get("s") || "injection");
 });

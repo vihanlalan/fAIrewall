@@ -99,6 +99,10 @@ class RevokePayload(BaseModel):
     reason: str = ""
 
 
+class ReadbackPayload(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+
+
 class CommitToolPayload(BaseModel):
     tool: str
     arguments: Dict[str, Any] = Field(default_factory=dict)
@@ -547,6 +551,20 @@ def create_app(
                                       and effective_reviewer_key != effective_api_key, by=payload.by)
         except ScopeError as exc:
             raise HTTPException(status_code=403 if "reviewer" in str(exc) else 400, detail=str(exc))
+
+    @app.post("/v1/sessions/{session_id}/readback")
+    async def record_readback(
+        session_id: str,
+        payload: ReadbackPayload,
+        authorization: Optional[str] = Header(None),
+        x_api_key: Optional[str] = Header(None),
+    ) -> Dict[str, Any]:
+        """Record the exact sentence the agent spoke to confirm an action, before the MPIN step.
+
+        Tools with ``require_readback`` then run only if they match it (amount, payee, account).
+        """
+        _require_auth(authorization, x_api_key)
+        return firewall.record_readback(session_id, payload.text)
 
     @app.get("/v1/sessions/{session_id}/scope")
     async def get_scope(

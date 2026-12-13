@@ -417,6 +417,40 @@ def cmd_model_armor(args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_export_cases(args: argparse.Namespace) -> int:
+    """Write the cases reviewers have judged as JSONL, one eval item per line.
+
+    Each item is what fAIrewall saw (the redacted excerpt, tool and the checks that fired) and
+    what a person decided, so a team can add the attacks their agent actually met to its own
+    eval suite and regression tests.
+    """
+    from .learning import ThreatMemory
+
+    memory = ThreatMemory(args.db)
+    try:
+        cases = memory.cases(status="labeled", limit=args.limit)
+    finally:
+        memory.close()
+    if args.label:
+        cases = [c for c in cases if c["label"] == args.label]
+    out = open(args.output, "w", encoding="utf-8") if args.output != "-" else sys.stdout
+    try:
+        for c in cases:
+            signals = c.get("signals") or {}
+            out.write(json.dumps({
+                "id": c["case_id"], "expected": "block" if c["label"] == "malicious" else "allow",
+                "label": c["label"], "kind": c["kind"], "tool": c["tool"], "input": c["excerpt"],
+                "checks_fired": c["rule_ids"], "indicators": sorted(signals.get("indicators") or {}),
+                "reviewer": c["reviewer"], "labeled_at": c["labeled_at"], "note": c["note"],
+            }, ensure_ascii=False) + "\n")
+    finally:
+        if out is not sys.stdout:
+            out.close()
+    if args.output != "-":
+        print("Wrote %d judged cases to %s" % (len(cases), args.output), file=sys.stderr)
+    return 0
+
+
 def _anchor_backends(args: argparse.Namespace) -> list:
     from .anchor import BucketBackend, EvmBackend, FileBackend
     backends = []
@@ -734,6 +768,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_an.set_defaults(func=cmd_anchor)
 
     # model-armor
+    p_ex = subparsers.add_parser(
+        "export-cases", help="Export reviewer-judged cases as JSONL eval items (for your own eval suite)")
+    p_ex.add_argument("--db", required=True, help="The learning database (the gateway's --learning-db)")
+    p_ex.add_argument("--output", "-o", default="-", help="JSONL path, or - for stdout")
+    p_ex.add_argument("--label", choices=["malicious", "benign"], default=None,
+                      help="Only cases with this label")
+    p_ex.add_argument("--limit", type=int, default=1000, help="Most recent N judged cases (max 1000)")
+    p_ex.set_defaults(func=cmd_export_cases)
+
     p_ma = subparsers.add_parser("model-armor", help="Set up or test Google Cloud Model Armor")
     ma_sub = p_ma.add_subparsers(dest="ma_command", required=True)
     p_mac = ma_sub.add_parser("create-template", help="Create a template with the filters fAIrewall reads")

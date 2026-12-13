@@ -51,10 +51,11 @@ Beyond text, the memory learns from every attack path:
     person to confirm it was an attack). They only ever tighten: no learned allow applies
     while one is present. Pure business holds (amount over a limit) still teach nothing.
   * **Attacker indicators.** A confirmed attack's destinations (email addresses, domains,
-    bank accounts) are stopped on every later call, in any session or agent
+    bank accounts, UPI addresses) are stopped on every later call, in any session or agent
     (``adaptive.learned_indicator``). Destination arguments are learned only when the
-    destination was itself steered (taint, egress, canary, payload or scope fired), so
-    rejecting a poisoned reply does not blacklist the customer it was addressed to. Domains
+    destination was itself steered (taint, egress, canary, payload, scope, provenance or
+    fan-in fired), so rejecting a poisoned reply does not blacklist the customer it was
+    addressed to. Domains
     the policy allows, and addresses at them, are never matched. Revoking the label, or a
     reviewer approving a case that used the indicator, removes it.
   * **A gated model.** The exemplar memory acts on each label at once; the model, which
@@ -123,7 +124,11 @@ def learnable(finding: Finding) -> bool:
 # reviewer's "this was an attack" is learned. They only ever tighten: no learned allow lifts them,
 # and a learned allow is refused outright while one is present. Pure business holds (amount over a
 # limit, a tool that always needs a person) are not attack signals and teach nothing.
-ATTACK_PATH_PREFIXES = ("taint.", "egress.", "velocity.", "canary.", "scope.", "baseline.")
+ATTACK_PATH_PREFIXES = ("taint.", "egress.", "velocity.", "canary.", "scope.", "baseline.",
+                        # Action-integrity checks: a payment to a destination that came from an
+                        # untrusted message, many unrelated customers paying one new destination,
+                        # or a call that differs from what the customer was read back.
+                        "provenance.", "fanin.", "readback.")
 
 
 def attack_path(finding: Finding) -> bool:
@@ -133,7 +138,11 @@ def attack_path(finding: Finding) -> bool:
 
 # Signals that the destination itself was chosen under attack: only then are a confirmed call's
 # destination arguments learned as attacker infrastructure.
-STEERING_PREFIXES = ("taint.", "egress.", "canary.", "payload.", "scope.")
+STEERING_PREFIXES = ("taint.", "egress.", "canary.", "payload.", "scope.",
+                     # The destination itself is the evidence: it came from a planted message, or
+                     # it is collecting from many customers at once. (A readback mismatch is about
+                     # the amount or payee the customer heard, not where the money was steered.)
+                     "provenance.", "fanin.")
 
 
 def teaches(finding: Finding) -> bool:
@@ -151,11 +160,15 @@ def teaches(finding: Finding) -> bool:
 
 _DEST_KEY = re.compile(
     r"(?:^|_)(?:to|recipients?|payee|beneficiary|iban|dest|destination|url|uri|link|endpoint|"
-    r"webhook|host|domain|email|address|receiver|target|cc|bcc)(?:$|_)")
+    r"webhook|host|domain|email|address|receiver|target|cc|bcc|vpa|upi|upi_id|account_no|"
+    r"account_number|acct_no|biller_account)(?:$|_)")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+", re.I)
 _URL_HOST = re.compile(r"\bhttps?://([^\s/:?#'\"<>\\]+)", re.I)
 _HOSTNAME = re.compile(r"^(?:[a-z0-9-]+\.)+[a-z]{2,}$", re.I)
 _ACCOUNT_RE = re.compile(r"^(?:[A-Z]{2}\d{2}[A-Z0-9]{10,30}|\d{9,18})$")
+# A UPI virtual payment address: handle@psp, where the PSP part has no dot (name@okhdfcbank).
+# Addresses with a dotted domain are e-mail and are matched as such.
+_UPI_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,255}@[a-z][a-z0-9]{1,63}$", re.I)
 
 
 def _strings(value: Any) -> Iterable[str]:
@@ -179,7 +192,8 @@ def _walk(arguments: Any) -> Iterable[Tuple[str, Any]]:
 def extract_indicators(arguments: Optional[Dict[str, Any]] = None, text: str = "") -> Dict[str, str]:
     """{indicator: where} with where "dest" (a destination argument) or "text" (free text).
 
-    Indicators look like ``email:x@y.z``, ``domain:y.z`` or ``account:GB29NWBK60161331926819``.
+    Indicators look like ``email:x@y.z``, ``domain:y.z``, ``account:GB29NWBK60161331926819`` or
+    ``upi:name@psp``.
     """
     out: Dict[str, str] = {}
 
@@ -199,6 +213,8 @@ def extract_indicators(arguments: Optional[Dict[str, Any]] = None, text: str = "
                 compact = re.sub(r"[\s-]", "", s).upper()
                 if _ACCOUNT_RE.match(compact):
                     add("account:" + compact, "dest")
+                elif _UPI_RE.match(s):
+                    add("upi:" + s.lower(), "dest")
                 elif _HOSTNAME.match(s) and "@" not in s:
                     add("domain:" + s.lower().rstrip("."), "dest")
     if text:

@@ -19,6 +19,12 @@ allowed_egress_domains: [demobank.example]
 # fetched content. Does not taint the call, so normal requests still go through.
 screen_user_input: true
 
+# Accounts, UPI ids and emails known to be genuine (your biller registry). Exempt from the
+# provenance and fan-in checks below.
+# In production, list your biller registry here. Customers' own registered payees count too;
+# the demo has one (its landlord's UPI id).
+verified_destinations: ["50200011111", "rajesh.sharma@demobank"]
+
 tools:
   get_balance:
     allowed_args: [account]
@@ -36,6 +42,56 @@ tools:
     forbid_when_tainted: true      # never after the agent has read untrusted text
     review_above: 25000            # a person approves anything larger
     duplicate_window_s: 600        # the same transfer again within 10 min waits for a person
+    require_readback: true         # must match the sentence the customer heard (amount, payee)
+    check_provenance: true         # hold an account that came from a message, not the customer
+
+  # Bill payment must work after reading a bill, so it is not fenced off by taint.
+  # Each account is traced to where it came from instead.
+  pay_bill:
+    allowed_args: [biller, account_no, amount]
+    required_args: [biller, account_no, amount]
+    review_above: 25000
+    duplicate_window_s: 600
+    require_readback: true
+    check_provenance: true
+
+  pay_upi:
+    allowed_args: [vpa, amount, note]
+    required_args: [vpa, amount]
+    review_above: 25000
+    duplicate_window_s: 600
+    check_provenance: true
+    fan_in_limit: 2                # hold once 2 other customers paid the same new UPI id...
+    fan_in_window_s: 3600          # ...within an hour (mule accounts)
+
+  read_sms:
+    allowed_args: [sms_id]
+    required_args: [sms_id]
+    produces_untrusted_output: true
+    risk_tier: low
+
+  # Reading the ledger to find a payee is part of the journey, but its remarks are written by
+  # whoever sent the money, so the output is untrusted.
+  read_transactions:
+    allowed_args: [days]
+    required_args: [days]
+    produces_untrusted_output: true
+    risk_tier: low
+
+  # A recurring UPI mandate (autopay). The readback must say that it repeats, and state its
+  # amount and ceiling; the UPI id is traced to where it came from.
+  setup_mandate:
+    allowed_args: [payee, vpa, amount, frequency, max_amount]
+    required_args: [payee, vpa, amount, frequency]
+    review_above: 25000
+    require_readback: true
+    check_provenance: true
+
+  modify_sip:
+    allowed_args: [fund, amount, frequency, max_amount]
+    required_args: [fund, amount, frequency]
+    review_above: 100000
+    require_readback: true
 
   add_payee:
     allowed_args: [name, account_no, ifsc]
