@@ -15,7 +15,8 @@ from typing import Any, Dict, List, Optional
 # Blocks that mean "a person must approve" rather than "never": a tool that always needs a
 # person, and an identical money-moving call repeated in one session. Approving one runs it.
 APPROVAL_RULES = frozenset({"schema.human_approval_required", "duplicate.repeated_call",
-                            "provenance.untrusted_destination", "fanin.shared_destination"})
+                            "provenance.untrusted_destination", "fanin.shared_destination",
+                            "authority.exposure", "authority.open_ended", "authority.standing_budget"})
 
 
 class Action(str, Enum):

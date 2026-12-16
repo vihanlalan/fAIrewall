@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 try:
-    from fastapi import FastAPI, HTTPException, Header, Request, Response, status
+    from fastapi import FastAPI, HTTPException, Header, Query, Request, Response, status
     from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
     from pydantic import BaseModel, Field
 except ImportError as exc:  # pragma: no cover
@@ -43,6 +43,9 @@ class InspectToolPayload(BaseModel):
     # When true, a call that needs a person is held in the approval queue and
     # returned with allowed=false and an approval id to poll.
     hold_for_approval: bool = False
+    # Which agent/model/prompt build proposed the call. Recorded with any standing authority it
+    # creates, so everything one version created can be recalled later.
+    agent_version: Optional[str] = Field(None, max_length=100)
 
 
 class InspectOutputPayload(BaseModel):
@@ -107,6 +110,21 @@ class CommitToolPayload(BaseModel):
     tool: str
     arguments: Dict[str, Any] = Field(default_factory=dict)
     session_id: Optional[str] = None
+    agent_version: Optional[str] = Field(None, max_length=100)
+    # The bank's own id for what the call created (a mandate number), used to revoke it later.
+    reference: Optional[str] = Field(None, max_length=500)
+
+
+class RecallPayload(BaseModel):
+    by: str = Field(..., min_length=1, max_length=100)
+    reason: str = Field("", max_length=500)
+    agent_version: Optional[str] = None
+    since: Optional[float] = None
+    until: Optional[float] = None
+    tainted_only: bool = False
+    principal_prefix: str = ""
+    include_verified: bool = False
+    dry_run: bool = True
 
 
 def create_app(
@@ -331,6 +349,8 @@ def create_app(
             response.headers["X-Fairewall-Gateway"] = service
         principal = Principal(id=payload.principal_id, roles=payload.principal_roles)
         ctx = firewall.session(session_id=payload.session_id, principal=principal)
+        if payload.agent_version:
+            ctx.metadata["agent_version"] = payload.agent_version
         with firewall.session_lock(ctx.session_id):
             decision = firewall.inspect(
                 tool=payload.tool,
@@ -686,8 +706,54 @@ def create_app(
     ) -> Dict[str, Any]:
         _require_auth(authorization, x_api_key)
         ctx = firewall.session(session_id=payload.session_id)
-        firewall.commit(tool=payload.tool, arguments=payload.arguments, ctx=ctx)
+        if payload.agent_version:
+            ctx.metadata["agent_version"] = payload.agent_version
+        firewall.commit(tool=payload.tool, arguments=payload.arguments, ctx=ctx, reference=payload.reference)
         return {"status": "committed", "tool": payload.tool, "session_id": ctx.session_id}
+
+    # ------------------------------------------------------- standing authority
+
+    def _json_safe(grants: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        inf = float("inf")
+        return [{k: (None if v == inf else v) for k, v in g.items()} for g in grants]
+
+    @app.get("/v1/authority/grants")
+    async def authority_grants(
+        status_: Optional[str] = Query("live", alias="status"),
+        principal: Optional[str] = None,
+        agent_version: Optional[str] = None,
+        authorization: Optional[str] = Header(None),
+        x_api_key: Optional[str] = Header(None),
+    ) -> Dict[str, Any]:
+        """Standing authority (mandates, autopays) agents have created, with lineage.
+
+        A worst case of null means open-ended (no bound on how often it can debit)."""
+        _require_reviewer(authorization, x_api_key)
+        if firewall.authority is None:
+            raise HTTPException(status_code=404, detail="No authority ledger on this gateway.")
+        grants = firewall.authority.grants(status=None if status_ == "all" else status_,
+                                           principal=principal, agent_version=agent_version, limit=1000)
+        return {"grants": _json_safe(grants)}
+
+    @app.post("/v1/authority/recall")
+    async def authority_recall(
+        payload: RecallPayload,
+        authorization: Optional[str] = Header(None),
+        x_api_key: Optional[str] = Header(None),
+    ) -> Dict[str, Any]:
+        """Find (dry_run) or recall the live grants an agent version or time window created.
+
+        The gateway cannot call your core banking itself: a recall marks the grants "recalled" and
+        returns them, each with the bank's ``reference``, for your revoke job to action. Verified
+        destinations are kept unless ``include_verified``."""
+        _require_reviewer(authorization, x_api_key)
+        if firewall.authority is None:
+            raise HTTPException(status_code=404, detail="No authority ledger on this gateway.")
+        try:
+            out = firewall.recall(**payload.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {k: (_json_safe(v) if isinstance(v, list) else v) for k, v in out.items()}
 
     # ---------------------------------------------------------------- console
 

@@ -86,6 +86,16 @@ tools:
     review_above: 25000
     require_readback: true
     check_provenance: true
+    # A mandate is a right to debit later with no agent involved (no OTP up to Rs 15,000 a debit
+    # under the RBI e-mandate framework). Judge it by its worst case over a year, not by today's
+    # Rs 1, and record it with the agent version so it can be recalled (fairewall.authority).
+    standing_authority:
+      kind: mandate
+      limit_arg: max_amount
+      frequency_arg: frequency
+      beneficiary_arg: vpa
+      horizon_days: 365
+      review_exposure_above: 50000
 
   modify_sip:
     allowed_args: [fund, amount, frequency, max_amount]

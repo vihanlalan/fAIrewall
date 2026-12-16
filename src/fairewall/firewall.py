@@ -96,6 +96,7 @@ class Firewall:
         baseline: Any = None,
         canaries: Any = None,
         freeze_store: Any = None,
+        authority: Any = None,
     ) -> None:
         self.policy = policy or Policy()
         self.rules: List[Rule] = list(rules) if rules is not None else list(default_rules())
@@ -155,6 +156,12 @@ class Firewall:
             if id(sampler) not in hooked:
                 hooked.add(id(sampler))
                 memory.on_label.append(functools.partial(_arbitrate_source, sampler))
+        # Standing authority (fairewall.authority): every mandate or autopay an agent creates is
+        # recorded with its lineage, so it can be recalled when a model version proves unsafe.
+        self.authority = authority
+        for rule in self.rules:
+            if rule.id == "authority":
+                rule.ledger = authority
 
     # ------------------------------------------------------------ kill switch
 
@@ -804,6 +811,55 @@ class Firewall:
         return {"session_id": session_id, "amounts": result.get("amounts", []),
                 "expires_in_s": 300}
 
+    # ------------------------------------------------------- standing authority
+
+    def _record_authority(self, call: ToolCall, ctx: Context, reference: Any) -> None:
+        from .rules.authority import amount_of, spec_of
+        spec = spec_of(self.policy, call.tool)
+        if spec is None or self.authority is None:
+            return
+        from .authority import beneficiary, exposure
+        exp = exposure(spec, call.arguments, amount_of(call.arguments, self.policy))
+        try:
+            grant = self.authority.record(
+                tool=call.tool, kind=str(spec.get("kind") or "standing authority"),
+                arguments=redact(call.arguments), exp=exp, beneficiary_=beneficiary(spec, call.arguments),
+                principal=ctx.principal.id, session=ctx.session_id,
+                agent_version=str(ctx.metadata.get("agent_version") or ""), tainted=ctx.tainted,
+                sources=list(ctx.taint_sources), reference=str(reference or ""))
+        except Exception as exc:  # the call already ran; never fail it, but say so in the audit log
+            self.audit.append("authority_record_failed", {"tool": call.tool, "session_id": ctx.session_id,
+                                                          "error": type(exc).__name__})
+            return
+        self.audit.append("authority_granted", {
+            "tool": call.tool, "session_id": ctx.session_id, "principal": ctx.principal.id,
+            "grant_id": grant["id"], "beneficiary": grant["beneficiary"],
+            "worst_case": None if exp.open_ended else exp.total, "agent_version": grant["agent_version"]})
+
+    def recall(self, *, by: str, reason: str = "", agent_version: Optional[str] = None,
+               since: Optional[float] = None, until: Optional[float] = None, tainted_only: bool = False,
+               principal_prefix: str = "", include_verified: bool = False, dry_run: bool = True,
+               revoke: Optional[Callable[[Dict[str, Any]], Any]] = None) -> Dict[str, Any]:
+        """Find, and unless ``dry_run`` revoke, live standing authority that agents created.
+
+        Typical use: a red team shows that agent version X can be talked into autopay setups;
+        ``recall(agent_version="X", by="risk-team", dry_run=False, revoke=bank.revoke_mandate)``
+        revokes every live grant X created, except to verified destinations. See fairewall.authority.
+        """
+        from .authority import recall as _recall
+        from .rules.identifiers import verified
+        if self.authority is None:
+            raise ValueError("This firewall has no authority ledger (pass authority=AuthorityLedger(...)).")
+        out = _recall(self.authority, by=by, reason=reason, agent_version=agent_version, since=since,
+                      until=until, tainted_only=tainted_only, principal_prefix=principal_prefix,
+                      keep=() if include_verified else verified(self.policy), dry_run=dry_run, revoke=revoke)
+        self.audit.append("authority_recall", {
+            "tool": "recall", "by": by, "reason": reason[:300], "agent_version": agent_version,
+            "since": since, "until": until, "dry_run": dry_run,
+            "matched": [g["id"] for g in out["matched"]], "revoked": [g["id"] for g in out["revoked"]],
+            "failed": [g["id"] for g in out["failed"]], "kept": [g["id"] for g in out["kept"]]})
+        return out
+
     def _observe_untrusted(self, text: str, source: str, ctx: Context) -> None:
         """Let rules that track where values came from (provenance) see untrusted text."""
         for rule in self.rules:
@@ -938,9 +994,14 @@ class Firewall:
             text, pii = redact_pii(text, types)
         return text, secrets, pii
 
-    def commit(self, tool: str, arguments: Dict[str, Any], ctx: Context) -> None:
-        """Charge budgets and rate limits for a call that was actually performed."""
+    def commit(self, tool: str, arguments: Dict[str, Any], ctx: Context, reference: Any = None) -> None:
+        """Charge budgets and rate limits for a call that was actually performed.
+
+        ``reference`` is the bank's own id for what the call created (a mandate number): it is
+        kept with a standing-authority grant so a recall can revoke exactly that.
+        """
         call = ToolCall(tool=self.policy.canonical_tool(tool), arguments=dict(arguments or {}))
+        self._record_authority(call, ctx, reference)
         if self.baseline is not None and not ctx.tainted:
             # Only clean runs teach the baseline: an injected action can't make itself normal.
             self.baseline.observe(ctx.principal.id, call.tool, call.arguments,
@@ -995,7 +1056,7 @@ class Firewall:
                       {"error": type(exc).__name__ + ": " + str(exc)[:200], **(extra or {})})
             raise
 
-        self.commit(tool, arguments, ctx)
+        self.commit(tool, arguments, ctx, reference=result if isinstance(result, (str, int)) else None)
 
         tool_policy = self.policy.tool(tool)
         if tool_policy and tool_policy.produces_untrusted_output:

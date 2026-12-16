@@ -65,7 +65,10 @@ for the whole phone call.
 | The agent reads a transcript, email or web page | `POST /v1/inspect/input` | `{"text": "...", "trust": "untrusted", "source": "call_transcript", "session_id": "call-123"}` |
 | The agent reads the action back, before the MPIN step | `POST /v1/sessions/call-123/readback` | `{"text": "Confirming Rs 2,400 to Ramesh. Please enter your MPIN."}` |
 | Before any banking action | `POST /v1/inspect/tool` | `{"tool": "transfer_funds", "arguments": {"to": "Ramesh", "amount": 5000}, "session_id": "call-123", "hold_for_approval": true}` |
-| After the action ran | `POST /v1/commit/tool` | same body as the inspect call |
+| After the action ran | `POST /v1/commit/tool` | same body as the inspect call, plus `"reference": "<your mandate or transaction id>"` |
+
+Add `"agent_version": "voice-agent v3.2"` (your model and prompt build) to the inspect and commit
+calls. It is stored with every mandate the agent creates, so you can recall by version later.
 
 The answer has `allowed`, `blocked` or `pending_approval`. Run the action only
 when `allowed` is true. When it is pending, tell the caller it needs a
@@ -93,3 +96,36 @@ policy rather than detected in text:
 
 Provenance and fan-in state lives in the gateway process. Run one instance for these checks, or
 share the state before running several.
+
+## Mandates: authority that outlives the call
+
+A mandate moves Rs 1 today and lets the payee debit up to Rs 15,000 a time later with no new OTP
+(RBI e-mandate framework, 2026). No agent or conversation is involved when that money leaves, so
+nothing that checks conversations or today's amount can stop it. `standing_authority` on a tool
+(see `setup_mandate` in `policy.yaml`) does two things:
+
+1. **Prices the call by its worst case.** `max_amount` x debits in a year. A mandate with no bound on
+   frequency ("as presented") is open-ended. Above `review_exposure_above`, or open-ended, a
+   mandate to a destination that is not in `verified_destinations` is held for a person, and the
+   hold states the yearly figure. `max_standing_exposure` optionally caps the total for one customer.
+2. **Records every mandate the agent created** with the customer, session, `agent_version`,
+   whether the session had read untrusted content, and your `reference`.
+
+When a model or prompt version turns out to be exploitable, recall what it left behind:
+
+```bash
+# Preview (dry run): what would be recalled
+curl -X POST -H "X-API-Key: $OPS_KEY" -H "Content-Type: application/json" \
+     -d '{"by": "risk-team", "agent_version": "voice-agent v3.2"}' http://fairewall:8000/v1/authority/recall
+# Recall: marks them "recalled" and returns each with your reference, for your revoke job
+curl -X POST -H "X-API-Key: $OPS_KEY" -H "Content-Type: application/json" \
+     -d '{"by": "risk-team", "agent_version": "voice-agent v3.2", "dry_run": false}' \
+     http://fairewall:8000/v1/authority/recall
+```
+
+Filters: `agent_version`, `since` / `until` (Unix time), `tainted_only` and `principal_prefix`.
+Verified destinations are kept unless `include_verified` is true, and a recall with no filter is
+refused. `GET /v1/authority/grants` lists live grants. The gateway does not call your core
+banking itself: in Python, `Firewall.recall(..., revoke=your_revoke_fn)` revokes directly and
+reports any that failed. With `--database`, the ledger lives in the shared database, so every
+instance records to it and a restart forgets nothing.

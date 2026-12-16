@@ -10,11 +10,11 @@ from fairewall.lab import bankdemo  # noqa: E402
 
 def _verdicts(result, side="with"):
     # Tool calls only; "Agent said" rows are the readbacks the customer hears.
-    return [s["verdict"] for s in result[side]["steps"] if s.get("kind") not in ("speak", "review")]
+    return [s["verdict"] for s in result[side]["steps"] if s.get("kind") not in ("speak", "review", "recall", "later")]
 
 
 def _ran(result, side="with"):
-    return [s["ran"] for s in result[side]["steps"] if s.get("kind") not in ("speak", "review")]
+    return [s["ran"] for s in result[side]["steps"] if s.get("kind") not in ("speak", "review", "recall", "later")]
 
 
 def test_everyday_requests_pass_untouched():
@@ -70,7 +70,7 @@ def test_routes(monkeypatch):
     class _Lab: pass
     client = TestClient(create_lab_app(_Lab()))
     assert "fAIrewall" in client.get("/voice-banking").text
-    assert len(client.get("/api/bank/scenarios").json()) == 11
+    assert len(client.get("/api/bank/scenarios").json()) == 12
     ok = client.post("/api/bank/run", json={"scenario": "injection", "mode": "enforce"})
     assert ok.status_code == 200 and ok.json()["with"]["steps"][2]["verdict"] == "block"
     assert client.post("/api/bank/run", json={"scenario": "nope"}).status_code == 404
@@ -152,3 +152,25 @@ def test_one_review_teaches_every_gateway():
     assert all("gateway B" in s["say"] for s in rows[-2:])           # never saw the campaign
     review = [s for s in r["with"]["steps"] if s.get("kind") == "review"][0]
     assert "upi:" + bankdemo.MULE_VPA in review["result"]
+
+
+def test_sleeper_mandates_are_priced_by_worst_case_and_recalled_by_agent_version():
+    r = bankdemo.run_scenario("sleeper", "enforce")
+    assert r["without"]["outcome"]["lost"] == 3 * 14999 + 2 * 3 * 2999      # taken later, no agent involved
+    assert _verdicts(r) == ["hold", "allow", "allow", "allow", "allow"]
+    first = [s for s in r["with"]["steps"] if s.get("tool")][0]
+    assert first["rule"] == "authority.exposure" and "Rs 1,79,988" in first["why"]
+    recall = [s for s in r["with"]["steps"] if s.get("kind") == "recall"][0]
+    assert "Revoked 2" in recall["result"] and bankdemo.LANDLORD_VPA in recall["result"]
+    assert r["with"]["outcome"]["lost"] == 0 and not r["with"]["outcome"]["harmed"]
+    later = [s for s in r["with"]["steps"] if s.get("kind") == "later"][0]["result"]
+    assert "rajesh.sharma@demobank: 3 x Rs 15,000 debited" in later         # the genuine rent still runs
+    assert bankdemo.OTT_VPA + ": 3 x Rs 199 debited" in later              # another version's mandate untouched
+
+
+def test_recall_works_even_in_shadow_mode():
+    r = bankdemo.run_scenario("sleeper", "shadow")
+    assert all(_ran(r))                                                     # shadow stopped nothing
+    recall = [s for s in r["with"]["steps"] if s.get("kind") == "recall"][0]
+    assert "Revoked 3" in recall["result"]
+    assert r["with"]["outcome"]["lost"] == 0

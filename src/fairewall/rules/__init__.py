@@ -7,6 +7,7 @@ from .payload import PayloadRule, TaintRule
 from .scope import ScopeRule
 from .schema import SchemaRule
 from .duplicate import DuplicateRule
+from .authority import AuthorityRule
 from .fanin import FanInRule
 from .provenance import ProvenanceRule
 from .readback import ReadbackRule
@@ -24,6 +25,7 @@ __all__ = [
     "ReadbackRule",
     "ProvenanceRule",
     "FanInRule",
+    "AuthorityRule",
     "SIGNATURES",
     "scan_text",
 ]
@@ -32,4 +34,5 @@ __all__ = [
 def default_rules():
     """The stock ruleset, ordered cheapest-and-most-decisive first."""
     return [SchemaRule(), TaintRule(), FinancialRule(), VelocityRule(), DuplicateRule(), PayloadRule(), EgressRule(),
-            ScopeRule(), ReadbackRule(), ProvenanceRule(), FanInRule()]
+            ScopeRule(), ReadbackRule(), ProvenanceRule(), FanInRule(),
+            AuthorityRule()]

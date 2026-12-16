@@ -347,11 +347,14 @@ def build_gateway_firewall(*, policy: Any, database: Optional[str] = None,
         from .canary import CanaryRegistry
         registry = CanaryRegistry(database or ":memory:",
                                   email_domain=os.environ.get("FAIREWALL_CANARY_DOMAIN", "example.com"))
+    # Mandates and autopays agents create, kept with their lineage so they can be recalled.
+    from .authority import AuthorityLedger
+    authority = AuthorityLedger(database or ":memory:")
     return Firewall(policy=policy, audit=audit, shadow=shadow, detectors=detectors,
                     kill_switch_path=None if database else (
                         kill_switch_path or os.environ.get("FAIREWALL_KILL_SWITCH_FILE")),
                     memory=memory, sampler=sampler, baseline=baseline, canaries=registry,
-                    state=GatewayState(database) if database else None)
+                    state=GatewayState(database) if database else None, authority=authority)
 
 
 def queue_for(firewall: Any) -> ApprovalQueue:

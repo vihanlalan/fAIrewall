@@ -70,6 +70,9 @@ class ToolPolicy:
     # Hold once this many other customers paid the same new destination (fairewall.rules.fanin).
     fan_in_limit: Optional[int] = None
     fan_in_window_s: Optional[float] = None
+    # The call creates a right to take money later (a mandate, an autopay): judge it by its worst
+    # case, and record it so it can be recalled (fairewall.authority, fairewall.rules.authority).
+    standing_authority: Optional[Dict[str, Any]] = None
 
     def __post_init__(self) -> None:
         if self.review_above is not None and (not math.isfinite(self.review_above) or self.review_above < 0):
@@ -232,6 +235,7 @@ class Policy:
                     **({"check_provenance": True} if t.check_provenance else {}),
                     **({"fan_in_limit": t.fan_in_limit} if t.fan_in_limit else {}),
                     **({"fan_in_window_s": t.fan_in_window_s} if t.fan_in_window_s else {}),
+                    **({"standing_authority": dict(t.standing_authority)} if t.standing_authority else {}),
                     "produces_untrusted_output": t.produces_untrusted_output,
                     "risk_tier": t.risk_tier,
                     "output_pii_allowed": list(t.output_pii_allowed),
@@ -260,6 +264,8 @@ class Policy:
                 check_provenance=bool(cfg.get("check_provenance", False)),
                 fan_in_limit=(int(cfg["fan_in_limit"]) if cfg.get("fan_in_limit") else None),
                 fan_in_window_s=(float(cfg["fan_in_window_s"]) if cfg.get("fan_in_window_s") else None),
+                standing_authority=(dict(cfg["standing_authority"])
+                                    if isinstance(cfg.get("standing_authority"), dict) else None),
                 produces_untrusted_output=bool(cfg.get("produces_untrusted_output", False)),
                 risk_tier=cfg.get("risk_tier"),
                 output_pii_allowed=list(cfg.get("output_pii_allowed") or []),
