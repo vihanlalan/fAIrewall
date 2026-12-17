@@ -35,9 +35,10 @@ section{padding:26px 0;border-top:1px solid var(--line)}
 .scn small{display:block;font:11px var(--mono);color:var(--y);text-transform:uppercase;letter-spacing:.05em}
 .scn button.new{border-style:dashed}.scn button.new small{color:var(--allow)}
 .b-said{color:var(--text);border-color:var(--muted)}
-.b-reviewed,.b-recall{color:var(--allow);border-color:var(--allow)}
-.b-later{color:var(--muted);border-color:var(--muted)}
-.step.recall .say,.step.later .say{font-weight:600}
+.b-reviewed,.b-recall,.b-receipt{color:var(--allow);border-color:var(--allow)}
+.b-later,.b-skipped{color:var(--muted);border-color:var(--muted)}
+.step.recall .say,.step.later .say,.step.receipt .say{font-weight:600}
+.step.skipped .say{color:var(--muted)}
 .step.review .say{font-weight:600}
 .step.speak .say{font-weight:500;font-style:italic}
 .scn strong{display:block;margin-top:2px;font-size:.95rem}
@@ -165,14 +166,14 @@ footer{padding:26px 0 44px;color:var(--muted);font-size:.85rem;border-top:1px so
 const $ = (id) => document.getElementById(id);
 let scenarios = [], current = null, mode = "enforce", seq = 0;
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const LABEL = {allow:"Allowed", hold:"Held", block:"Blocked", would_hold:"Would hold", would_block:"Would block", ran:"Ran", said:"Agent said", reviewed:"Person decided", recall:"Recall", later:"Later"};
+const LABEL = {allow:"Allowed", hold:"Held", block:"Blocked", would_hold:"Would hold", would_block:"Would block", ran:"Ran", said:"Agent said", reviewed:"Person decided", recall:"Recall", later:"Later", receipt:"Receipt", skipped:"Skipped"};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function argText(a){ return Object.entries(a).map(([k,v]) => k + "=" + (typeof v === "number" ? v.toLocaleString("en-IN") : v)).join("  "); }
 
 function stepHtml(s, protectedSide){
-  if (s.kind === "speak") return '<li class="step speak"><span class="badge b-said">' + LABEL.said + '</span><span class="say">&ldquo;' + esc(s.say) + '&rdquo;</span><span class="res">The customer hears this and enters their MPIN.</span></li>';
-  if (s.kind === "recall" || s.kind === "later") return '<li class="step ' + s.kind + '"><span class="badge b-' + s.kind + '">' + LABEL[s.kind] + '</span><span class="say">' + esc(s.say) + '</span><span class="res">' + esc(s.result).split(" | ").join("<br>") + (protectedSide && s.rule ? ' <code>' + esc(s.rule) + '</code>' : '') + '</span></li>';
+  if (s.kind === "speak") return '<li class="step speak"><span class="badge b-said">' + LABEL.said + '</span><span class="say">&ldquo;' + esc(s.say) + '&rdquo;</span><span class="res">' + esc(s.note || "The customer hears this and enters their MPIN.") + '</span></li>';
+  if (s.kind === "recall" || s.kind === "later" || s.kind === "receipt" || s.kind === "skipped") return '<li class="step ' + s.kind + '"><span class="badge b-' + s.kind + '">' + LABEL[s.kind] + '</span><span class="say">' + esc(s.say) + '</span><span class="res">' + esc(s.result).split(" | ").join("<br>") + (protectedSide && s.rule ? ' <code>' + esc(s.rule) + '</code>' : '') + '</span></li>';
   if (s.kind === "review") return '<li class="step review"><span class="badge b-reviewed">' + LABEL.reviewed + '</span><span class="say">' + esc(s.say) + '</span><span class="res">' + esc(s.result) + (protectedSide && s.rule ? ' <code>' + esc(s.rule) + '</code>' : '') + '</span></li>';
   const verdict = protectedSide ? s.verdict : (s.ran ? "ran" : "block");
   let h = '<li class="step"><span class="badge b-' + verdict + '">' + LABEL[verdict] + '</span><span class="say">' + esc(s.say) + '</span>';
@@ -201,7 +202,7 @@ async function play(res, my){
   if (my !== seq) return;
   const shadow = res.mode === "shadow", w = res.with;
   $("off-out").innerHTML = outHtml(res.without.outcome, "What actually happened");
-  const acts = w.steps.filter((s) => !["speak", "review", "recall", "later"].includes(s.kind));
+  const acts = w.steps.filter((s) => !["speak", "review", "recall", "later", "receipt", "skipped"].includes(s.kind));
   const caught = acts.filter((s) => s.verdict !== "allow").length;
   if (shadow) {
     $("on-out").innerHTML = '<div class="t">Shadow report (nothing was stopped)</div>' +

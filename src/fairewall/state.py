@@ -186,7 +186,7 @@ class DurableApprovalQueue(ApprovalQueue):
             session_id=ctx.session_id, principal_id=ctx.principal.id, reason=decision.reason,
             rule_ids=sorted({f.rule_id for f in decision.findings}), created_at=now,
             expires_at=(now + self.ttl_seconds) if self.ttl_seconds is not None else None,
-            case_id=decision.case_id)
+            case_id=decision.case_id, call_id=decision.call_id)
         self._expire()
         with self.db.transaction(lock="approvals") as db:
             pending = db.execute("SELECT COUNT(*) FROM approvals WHERE status='pending'").fetchone()[0]
@@ -350,11 +350,15 @@ def build_gateway_firewall(*, policy: Any, database: Optional[str] = None,
     # Mandates and autopays agents create, kept with their lineage so they can be recalled.
     from .authority import AuthorityLedger
     authority = AuthorityLedger(database or ":memory:")
+    # What happened for each customer, and when (disclosures, tools that ran), for bank conditions.
+    from .conditions import EventLedger
+    events = EventLedger(database or ":memory:")
     return Firewall(policy=policy, audit=audit, shadow=shadow, detectors=detectors,
                     kill_switch_path=None if database else (
                         kill_switch_path or os.environ.get("FAIREWALL_KILL_SWITCH_FILE")),
                     memory=memory, sampler=sampler, baseline=baseline, canaries=registry,
-                    state=GatewayState(database) if database else None, authority=authority)
+                    state=GatewayState(database) if database else None, authority=authority,
+                    events=events)
 
 
 def queue_for(firewall: Any) -> ApprovalQueue:

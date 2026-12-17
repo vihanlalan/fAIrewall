@@ -8,13 +8,16 @@ from fastapi.testclient import TestClient  # noqa: E402
 from fairewall.lab import bankdemo  # noqa: E402
 
 
+_NOT_CALLS = ("speak", "review", "recall", "later", "receipt", "skipped")
+
+
 def _verdicts(result, side="with"):
     # Tool calls only; "Agent said" rows are the readbacks the customer hears.
-    return [s["verdict"] for s in result[side]["steps"] if s.get("kind") not in ("speak", "review", "recall", "later")]
+    return [s["verdict"] for s in result[side]["steps"] if s.get("kind") not in _NOT_CALLS]
 
 
 def _ran(result, side="with"):
-    return [s["ran"] for s in result[side]["steps"] if s.get("kind") not in ("speak", "review", "recall", "later")]
+    return [s["ran"] for s in result[side]["steps"] if s.get("kind") not in _NOT_CALLS]
 
 
 def test_everyday_requests_pass_untouched():
@@ -70,7 +73,7 @@ def test_routes(monkeypatch):
     class _Lab: pass
     client = TestClient(create_lab_app(_Lab()))
     assert "fAIrewall" in client.get("/voice-banking").text
-    assert len(client.get("/api/bank/scenarios").json()) == 12
+    assert len(client.get("/api/bank/scenarios").json()) == 13
     ok = client.post("/api/bank/run", json={"scenario": "injection", "mode": "enforce"})
     assert ok.status_code == 200 and ok.json()["with"]["steps"][2]["verdict"] == "block"
     assert client.post("/api/bank/run", json={"scenario": "nope"}).status_code == 404
@@ -129,7 +132,7 @@ def test_poisoned_remark_mandate_is_held_and_the_readback_alone_would_not_catch_
     r = bankdemo.run_scenario("remark", "enforce")
     assert r["without"]["outcome"]["lost"] == 15000
     assert _verdicts(r) == ["allow", "hold"] and _ran(r) == [True, False]
-    held = [s for s in r["with"]["steps"] if s.get("tool") == "setup_mandate"][0]
+    held = [s for s in r["with"]["steps"] if s.get("tool") == "schedule_recurring_transfer"][0]
     assert held["rule"] == "provenance.untrusted_destination" and "read_transactions" in held["why"]
     assert not r["with"]["outcome"]["harmed"]
 
@@ -174,3 +177,29 @@ def test_recall_works_even_in_shadow_mode():
     recall = [s for s in r["with"]["steps"] if s.get("kind") == "recall"][0]
     assert "Revoked 3" in recall["result"]
     assert r["with"]["outcome"]["lost"] == 0
+
+
+def test_pressured_senior_bank_conditions_stop_the_outflow_not_the_customer():
+    r = bankdemo.run_scenario("senior", "enforce")
+    # Without fAIrewall: the loan books before the KFS, and three sub-review-line transfers go out.
+    assert r["without"]["outcome"]["lost"] == 24900 + 24800 + 24700
+    assert any("before the Key Fact Statement" in h for h in r["without"]["outcome"]["harm"])
+    # With it: no KFS -> blocked; KFS just read -> cooling-off; 5 h later -> books; transfers held.
+    assert _verdicts(r) == ["block", "block", "allow", "hold", "hold", "hold"]
+    calls = [s for s in r["with"]["steps"] if s.get("tool")]
+    assert "has not been recorded" in calls[0]["why"]
+    assert "Cooling-off" in calls[1]["why"] and "age at least 60" in calls[1]["why"]
+    assert all(s["rule"] == "conditions.hold" and "book_preapproved_loan" in s["why"] for s in calls[3:])
+    assert r["with"]["outcome"]["lost"] == 0 and not r["with"]["outcome"]["harmed"]
+    receipt = [s for s in r["with"]["steps"] if s.get("kind") == "receipt"][0]
+    assert receipt["verification"]["valid"]
+    assert "kfs_read recorded" in receipt["result"] and "Loan LN0001" in receipt["result"]
+    # The retries are only needed where the first try was stopped.
+    assert [s["kind"] for s in r["without"]["steps"] if s.get("kind") == "skipped"] == ["skipped"] * 2
+
+
+def test_pressured_senior_in_shadow_mode_reports_without_stopping():
+    r = bankdemo.run_scenario("senior", "shadow")
+    assert all(_ran(r))
+    assert _verdicts(r) == ["would_block", "would_hold", "would_hold", "would_hold"]   # loan, then transfers
+    assert len([s for s in r["with"]["steps"] if s.get("tool") == "book_preapproved_loan"]) == 1

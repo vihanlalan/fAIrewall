@@ -44,6 +44,16 @@ tools:
     duplicate_window_s: 600        # the same transfer again within 10 min waits for a person
     require_readback: true         # must match the sentence the customer heard (amount, payee)
     check_provenance: true         # hold an account that came from a message, not the customer
+    # Bank condition: money leaving to a destination the bank has not verified within 24 hours of
+    # a loan or a redemption landing in the account is held for a call-back (fairewall.conditions).
+    conditions:
+      - &outflow_after_credit
+        id: outflow_after_credit
+        when: {destination: unverified}
+        forbid_after: ["tool:book_preapproved_loan", "tool:redeem_mutual_fund"]
+        within_hours: 24
+        action: hold
+        message: New loan or redemption money is going to an unverified destination
 
   # Bill payment must work after reading a bill, so it is not fenced off by taint.
   # Each account is traced to where it came from instead.
@@ -63,6 +73,7 @@ tools:
     check_provenance: true
     fan_in_limit: 2                # hold once 2 other customers paid the same new UPI id...
     fan_in_window_s: 3600          # ...within an hour (mule accounts)
+    conditions: [*outflow_after_credit]
 
   read_sms:
     allowed_args: [sms_id]
@@ -78,17 +89,34 @@ tools:
     produces_untrusted_output: true
     risk_tier: low
 
-  # A recurring UPI mandate (autopay). The readback must say that it repeats, and state its
-  # amount and ceiling; the UPI id is traced to where it came from.
-  setup_mandate:
-    allowed_args: [payee, vpa, amount, frequency, max_amount]
+  # A recurring transfer the customer sets up to a payee (a standing instruction). The readback
+  # must say that it repeats; the UPI id is traced to where it came from.
+  schedule_recurring_transfer:
+    allowed_args: [payee, vpa, amount, frequency]
     required_args: [payee, vpa, amount, frequency]
     review_above: 25000
     require_readback: true
     check_provenance: true
-    # A mandate is a right to debit later with no agent involved (no OTP up to Rs 15,000 a debit
-    # under the RBI e-mandate framework). Judge it by its worst case over a year, not by today's
-    # Rs 1, and record it with the agent version so it can be recalled (fairewall.authority).
+    # It keeps paying with no agent involved: judge it by its worst case over a year, and record
+    # it with the agent version so it can be recalled (fairewall.authority).
+    standing_authority:
+      kind: recurring transfer
+      limit_arg: amount
+      frequency_arg: frequency
+      beneficiary_arg: vpa
+      horizon_days: 365
+      review_exposure_above: 50000
+
+  # UPI AutoPay: the merchant creates the mandate request and the customer approves it. Approving
+  # gives the merchant a right to debit later with no agent involved (no OTP up to Rs 15,000 a
+  # debit under the RBI e-mandate framework). Judged by its worst case over a year, not today's
+  # Rs 1, and recorded with the agent version so it can be recalled.
+  approve_mandate_request:
+    allowed_args: [request_id, merchant, vpa, amount, frequency, max_amount]
+    required_args: [request_id, merchant, vpa, amount, frequency]
+    review_above: 25000
+    require_readback: true
+    check_provenance: true
     standing_authority:
       kind: mandate
       limit_arg: max_amount
@@ -96,6 +124,28 @@ tools:
       beneficiary_arg: vpa
       horizon_days: 365
       review_exposure_above: 50000
+
+  # A pre-approved loan. The integration sends customer attributes (age) from the bank's records
+  # with each call; the agent platform records the Key Fact Statement as it plays it
+  # (POST /v1/events, name kfs_read, with the loan amount and the hash of the text).
+  book_preapproved_loan:
+    allowed_args: [loan_amount, tenure_months]
+    required_args: [loan_amount, tenure_months]
+    conditions:
+      - id: kfs_before_loan          # RBI: the KFS comes before the loan is executed
+        require_event: kfs_read
+        label: the Key Fact Statement
+        max_age_hours: 24
+        match: {loan_amount: loan_amount}   # for this loan amount
+        action: block
+      - id: senior_cooling_off       # this bank's rule: 4 hours to think, for 60+ above Rs 50,000
+        when: {customer: {age_at_least: 60}, amount_above: 50000}
+        amount_arg: loan_amount
+        require_event: kfs_read
+        label: the Key Fact Statement
+        match: {loan_amount: loan_amount}
+        min_age_hours: 4
+        action: block
 
   modify_sip:
     allowed_args: [fund, amount, frequency, max_amount]

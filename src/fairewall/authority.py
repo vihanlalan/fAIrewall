@@ -249,10 +249,12 @@ class AuthorityLedger:
 
 def recall(ledger: AuthorityLedger, *, by: str, reason: str = "", agent_version: Optional[str] = None,
            since: Optional[float] = None, until: Optional[float] = None, tainted_only: bool = False,
-           principal_prefix: str = "", keep: Iterable[str] = (), dry_run: bool = True,
-           revoke: Optional[Callable[[Dict[str, Any]], Any]] = None) -> Dict[str, Any]:
+           principal_prefix: str = "", beneficiary: Optional[str] = None, keep: Iterable[str] = (),
+           dry_run: bool = True, revoke: Optional[Callable[[Dict[str, Any]], Any]] = None) -> Dict[str, Any]:
     """Find live grants that match, and (unless ``dry_run``) revoke them.
 
+    ``beneficiary`` limits it to grants to one payee (a UPI id or account, compared normalized): the
+    recall to run when one payee is found to be a scam, whichever agent version created its grants.
     ``keep`` holds normalized destinations to leave alone (verified billers and payees).
     ``revoke`` is called with each grant: the bank's own revoke API, given the grant's
     ``reference``. Without it, matched grants are marked ``recalled`` for the bank to action; with
@@ -261,15 +263,18 @@ def recall(ledger: AuthorityLedger, *, by: str, reason: str = "", agent_version:
     from .rules.identifiers import normalize
     if not by:
         raise ValueError("A recall needs the name of the person ordering it.")
-    if agent_version is None and since is None and until is None and not principal_prefix:
-        raise ValueError("Name an agent version, a time window or a customer prefix; a recall of "
+    if agent_version is None and since is None and until is None and not principal_prefix and not beneficiary:
+        raise ValueError("Name an agent version, a payee, a time window or a customer prefix; a recall of "
                          "everything is not allowed.")
+    payee = (normalize(beneficiary) or beneficiary.strip().lower()) if beneficiary else None
     keep = set(keep)
     matched, kept, revoked, failed = [], [], [], []
     for g in ledger.grants(agent_version=agent_version, since=since, until=until):
         if principal_prefix and not g["principal"].startswith(principal_prefix):
             continue
         if tainted_only and not g["tainted"]:
+            continue
+        if payee is not None and (normalize(g["beneficiary"]) or g["beneficiary"].strip().lower()) != payee:
             continue
         if (normalize(g["beneficiary"]) or g["beneficiary"]) in keep:
             kept.append(dict(g, why_kept="verified destination"))

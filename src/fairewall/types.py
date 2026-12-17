@@ -16,7 +16,8 @@ from typing import Any, Dict, List, Optional
 # person, and an identical money-moving call repeated in one session. Approving one runs it.
 APPROVAL_RULES = frozenset({"schema.human_approval_required", "duplicate.repeated_call",
                             "provenance.untrusted_destination", "fanin.shared_destination",
-                            "authority.exposure", "authority.open_ended", "authority.standing_budget"})
+                            "authority.exposure", "authority.open_ended", "authority.standing_budget",
+                            "conditions.hold"})
 
 
 class Action(str, Enum):
@@ -167,7 +168,7 @@ class Decision:
     def reason(self) -> str:
         """A single line safe to hand back to the agent as a tool error."""
         blocking = [f for f in self.findings if f.action is Action.BLOCK]
-        chosen = blocking or self.findings
+        chosen = blocking or [f for f in self.findings if f.action is not Action.ALLOW]
         if not chosen:
             return "Allowed."
         return "; ".join(f"[{f.rule_id}] {f.message}" for f in chosen)

@@ -15,6 +15,7 @@ Design commitments, in the order they matter:
 from __future__ import annotations
 
 import functools
+import hashlib
 from dataclasses import asdict
 import json
 import os
@@ -97,6 +98,7 @@ class Firewall:
         canaries: Any = None,
         freeze_store: Any = None,
         authority: Any = None,
+        events: Any = None,
     ) -> None:
         self.policy = policy or Policy()
         self.rules: List[Rule] = list(rules) if rules is not None else list(default_rules())
@@ -162,6 +164,12 @@ class Firewall:
         for rule in self.rules:
             if rule.id == "authority":
                 rule.ledger = authority
+        # Bank conditions (fairewall.conditions): what happened for each customer, and when.
+        # Disclosures are recorded by the agent platform; every tool that runs is recorded too.
+        self.events = events
+        for rule in self.rules:
+            if rule.id == "conditions":
+                rule.ledger = events
 
     # ------------------------------------------------------------ kill switch
 
@@ -785,11 +793,14 @@ class Firewall:
                                         "widened": widen, "by": by, "principal": ctx.principal.id})
         return result
 
-    def record_readback(self, session_id: str, text: str) -> Dict[str, Any]:
+    def record_readback(self, session_id: str, text: str,
+                        evidence: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Record the exact sentence the agent spoke to confirm an action (fairewall.rules.readback).
 
         Tools with ``require_readback`` then only run if they match it: the amount it states,
         the payee it names, the account's last digits. One readback authorises one call.
+        ``evidence`` is kept in the audit record as given: hashes of the audio or transcript the
+        voice platform holds (``{"audio_sha256": ...}``), so an action's receipt can point to them.
         """
         rule = next((r for r in self.rules if r.id == "readback"), None)
         if rule is None:
@@ -807,9 +818,25 @@ class Firewall:
                 apply()
         self.audit.append("readback_recorded", {
             "tool": "readback", "session_id": session_id, "principal": ctx.principal.id,
-            "excerpt": self._excerpt(text), "amounts": result.get("amounts", [])})
+            "excerpt": self._excerpt(text), "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "amounts": result.get("amounts", []), "at": time.time(),
+            **({"evidence": _evidence(evidence)} if evidence else {})})
         return {"session_id": session_id, "amounts": result.get("amounts", []),
                 "expires_in_s": 300}
+
+    # --------------------------------------------------------- bank conditions
+
+    def record_event(self, principal: str, name: str, data: Optional[Dict[str, Any]] = None, *,
+                     session_id: str = "", source: str = "agent") -> Dict[str, Any]:
+        """Record that something happened for a customer: a disclosure the agent played (``kfs_read``),
+        a call-back the bank made. Tools with ``conditions`` check these (fairewall.conditions)."""
+        if self.events is None:
+            raise ValueError("This firewall has no event ledger (pass events=EventLedger(...)).")
+        event = self.events.record(name, principal=principal, session=session_id, data=data, source=source)
+        self.audit.append("event_recorded", {
+            "tool": "event", "event_id": event["id"], "name": event["name"], "principal": principal,
+            "session_id": session_id, "source": source, "data": redact(dict(data or {})), "at": event["at"]})
+        return event
 
     # ------------------------------------------------------- standing authority
 
@@ -838,7 +865,8 @@ class Firewall:
 
     def recall(self, *, by: str, reason: str = "", agent_version: Optional[str] = None,
                since: Optional[float] = None, until: Optional[float] = None, tainted_only: bool = False,
-               principal_prefix: str = "", include_verified: bool = False, dry_run: bool = True,
+               principal_prefix: str = "", beneficiary: Optional[str] = None,
+               include_verified: bool = False, dry_run: bool = True,
                revoke: Optional[Callable[[Dict[str, Any]], Any]] = None) -> Dict[str, Any]:
         """Find, and unless ``dry_run`` revoke, live standing authority that agents created.
 
@@ -852,13 +880,20 @@ class Firewall:
             raise ValueError("This firewall has no authority ledger (pass authority=AuthorityLedger(...)).")
         out = _recall(self.authority, by=by, reason=reason, agent_version=agent_version, since=since,
                       until=until, tainted_only=tainted_only, principal_prefix=principal_prefix,
-                      keep=() if include_verified else verified(self.policy), dry_run=dry_run, revoke=revoke)
+                      beneficiary=beneficiary, keep=() if include_verified else verified(self.policy), dry_run=dry_run, revoke=revoke)
         self.audit.append("authority_recall", {
             "tool": "recall", "by": by, "reason": reason[:300], "agent_version": agent_version,
+            "beneficiary": beneficiary,
             "since": since, "until": until, "dry_run": dry_run,
             "matched": [g["id"] for g in out["matched"]], "revoked": [g["id"] for g in out["revoked"]],
             "failed": [g["id"] for g in out["failed"]], "kept": [g["id"] for g in out["kept"]]})
         return out
+
+    def receipt(self, call_id: str, anchorer: Any = None) -> Dict[str, Any]:
+        """Everything behind one action, in one checkable file (fairewall.receipt)."""
+        from .receipt import build_receipt
+        return build_receipt(self.audit.records(), call_id, anchorer=anchorer,
+                             log_id=getattr(self.audit, "log_id", None))
 
     def _observe_untrusted(self, text: str, source: str, ctx: Context) -> None:
         """Let rules that track where values came from (provenance) see untrusted text."""
@@ -1002,6 +1037,15 @@ class Firewall:
         """
         call = ToolCall(tool=self.policy.canonical_tool(tool), arguments=dict(arguments or {}))
         self._record_authority(call, ctx, reference)
+        if self.events is not None and ctx.principal.id:
+            try:  # what ran, for sequence conditions ("no outflow within 24 h of a loan")
+                self.events.record("tool:" + call.tool, principal=ctx.principal.id, session=ctx.session_id,
+                                   data=dict(redact(call.arguments), **({"reference": str(reference)[:200]}
+                                                                         if reference is not None else {})),
+                                   source="tool")
+            except Exception as exc:  # the call already ran; never fail it, but say so
+                self.audit.append("event_record_failed", {"tool": call.tool, "session_id": ctx.session_id,
+                                                          "error": type(exc).__name__})
         if self.baseline is not None and not ctx.tainted:
             # Only clean runs teach the baseline: an injected action can't make itself normal.
             self.baseline.observe(ctx.principal.id, call.tool, call.arguments,
@@ -1056,7 +1100,8 @@ class Firewall:
                       {"error": type(exc).__name__ + ": " + str(exc)[:200], **(extra or {})})
             raise
 
-        self.commit(tool, arguments, ctx, reference=result if isinstance(result, (str, int)) else None)
+        reference = result if isinstance(result, (str, int)) else None
+        self.commit(tool, arguments, ctx, reference=reference)
 
         tool_policy = self.policy.tool(tool)
         if tool_policy and tool_policy.produces_untrusted_output:
@@ -1064,7 +1109,8 @@ class Firewall:
             ctx.taint(tool_name)
             self._save_taint(ctx)
 
-        self._log("tool_call_executed", decision, ctx, dict(extra or {}))
+        self._log("tool_call_executed", decision, ctx, dict(
+            extra or {}, at=time.time(), **({"reference": str(reference)[:200]} if reference is not None else {})))
         if isinstance(result, str):
             _, result = self.inspect_output(tool, result, ctx=ctx)
         return result
@@ -1197,6 +1243,11 @@ _ROUTE_REASON = {
     "tool_output": "Tool output: screened before the agent reads it.",
 }
 _STATUS_RANK = {"pass": 0, "allow": 0, "hold": 1, "block": 2}
+
+
+def _evidence(evidence: Dict[str, Any]) -> Dict[str, str]:
+    """Evidence pointers kept with a readback: short strings only (hashes, ids), never content."""
+    return {str(k)[:40]: str(v)[:128] for k, v in list(evidence.items())[:10]}
 
 
 def _stage(stage: str, status: str, t0: float, reason: str, rule_ids: Optional[List[str]] = None,

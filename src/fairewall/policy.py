@@ -73,8 +73,12 @@ class ToolPolicy:
     # The call creates a right to take money later (a mandate, an autopay): judge it by its worst
     # case, and record it so it can be recalled (fairewall.authority, fairewall.rules.authority).
     standing_authority: Optional[Dict[str, Any]] = None
+    # Bank conditions: required prior steps, cooling-off, forbidden sequences (fairewall.conditions,
+    # fairewall.rules.conditions). Each entry is one condition.
+    conditions: List[Dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        _check_conditions(self.name, self.conditions)
         if self.review_above is not None and (not math.isfinite(self.review_above) or self.review_above < 0):
             raise ValueError("review_above must be a finite nonnegative amount")
         if self.risk_tier is not None and self.risk_tier not in RISK_TIERS:
@@ -86,6 +90,43 @@ class ToolPolicy:
 
 
 RISK_TIERS = ("low", "high")
+
+_CONDITION_KEYS = {"id", "when", "require_event", "label", "max_age_hours", "min_age_hours", "match",
+                   "forbid_after", "within_hours", "action", "message", "if_unknown", "amount_arg"}
+_WHEN_KEYS = {"customer", "amount_above", "destination", "tainted"}
+
+
+def _check_conditions(tool: str, conditions: List[Dict[str, Any]]) -> None:
+    """Refuse a condition that would silently never fire (a typo in a key, no check at all)."""
+    seen = set()
+    for i, c in enumerate(conditions or []):
+        where = f"Tool {tool!r}: condition {c.get('id') or i}" if isinstance(c, dict) else f"Tool {tool!r}"
+        if not isinstance(c, dict):
+            raise ValueError(f"{where}: each condition must be a mapping")
+        bad = set(c) - _CONDITION_KEYS
+        if bad:
+            raise ValueError(f"{where}: unknown keys {sorted(bad)}")
+        if not c.get("id"):
+            raise ValueError(f"{where}: needs an id")
+        if c["id"] in seen:
+            raise ValueError(f"{where}: duplicate id")
+        seen.add(c["id"])
+        if not c.get("require_event") and not c.get("forbid_after"):
+            raise ValueError(f"{where}: needs require_event or forbid_after")
+        if str(c.get("action", "block")) not in ("block", "hold"):
+            raise ValueError(f"{where}: action must be block or hold")
+        when = c.get("when") or {}
+        if not isinstance(when, dict) or set(when) - _WHEN_KEYS:
+            raise ValueError(f"{where}: 'when' may only use {sorted(_WHEN_KEYS)}")
+        if "destination" in when and when["destination"] != "unverified":
+            raise ValueError(f"{where}: 'when.destination' can only be 'unverified'")
+        if "customer" in when and not isinstance(when["customer"], dict):
+            raise ValueError(f"{where}: 'when.customer' must be a mapping of attribute tests")
+        if c.get("match") is not None and not isinstance(c["match"], dict):
+            raise ValueError(f"{where}: 'match' maps event fields to call arguments")
+        for k in ("max_age_hours", "min_age_hours", "within_hours"):
+            if c.get(k) is not None and (not isinstance(c[k], (int, float)) or isinstance(c[k], bool) or c[k] < 0):
+                raise ValueError(f"{where}: {k} must be a nonnegative number")
 
 # Personal-data types fAIrewall can find and redact in tool output.
 PII_TYPES = ("email", "phone", "aadhaar", "pan", "card", "ssn")
@@ -236,6 +277,7 @@ class Policy:
                     **({"fan_in_limit": t.fan_in_limit} if t.fan_in_limit else {}),
                     **({"fan_in_window_s": t.fan_in_window_s} if t.fan_in_window_s else {}),
                     **({"standing_authority": dict(t.standing_authority)} if t.standing_authority else {}),
+                    **({"conditions": [dict(c) for c in t.conditions]} if t.conditions else {}),
                     "produces_untrusted_output": t.produces_untrusted_output,
                     "risk_tier": t.risk_tier,
                     "output_pii_allowed": list(t.output_pii_allowed),
@@ -266,6 +308,7 @@ class Policy:
                 fan_in_window_s=(float(cfg["fan_in_window_s"]) if cfg.get("fan_in_window_s") else None),
                 standing_authority=(dict(cfg["standing_authority"])
                                     if isinstance(cfg.get("standing_authority"), dict) else None),
+                conditions=[dict(c) if isinstance(c, dict) else c for c in (cfg.get("conditions") or [])],
                 produces_untrusted_output=bool(cfg.get("produces_untrusted_output", False)),
                 risk_tier=cfg.get("risk_tier"),
                 output_pii_allowed=list(cfg.get("output_pii_allowed") or []),

@@ -46,6 +46,9 @@ class InspectToolPayload(BaseModel):
     # Which agent/model/prompt build proposed the call. Recorded with any standing authority it
     # creates, so everything one version created can be recalled later.
     agent_version: Optional[str] = Field(None, max_length=100)
+    # Customer attributes from the bank's own records (age, segment), for policy conditions such as
+    # a senior-citizen cooling-off. Send them from core banking, never from the conversation.
+    customer: Optional[Dict[str, Any]] = None
 
 
 class InspectOutputPayload(BaseModel):
@@ -104,6 +107,15 @@ class RevokePayload(BaseModel):
 
 class ReadbackPayload(BaseModel):
     text: str = Field(..., min_length=1, max_length=2000)
+    # Pointers the voice platform holds, kept in the audit record: {"audio_sha256": "..."}.
+    evidence: Optional[Dict[str, str]] = None
+
+
+class EventPayload(BaseModel):
+    principal_id: str = Field(..., min_length=1, max_length=200)
+    name: str = Field(..., min_length=1, max_length=100)
+    data: Dict[str, Any] = Field(default_factory=dict)
+    session_id: str = Field("", max_length=200)
 
 
 class CommitToolPayload(BaseModel):
@@ -113,6 +125,8 @@ class CommitToolPayload(BaseModel):
     agent_version: Optional[str] = Field(None, max_length=100)
     # The bank's own id for what the call created (a mandate number), used to revoke it later.
     reference: Optional[str] = Field(None, max_length=500)
+    # The decision's call_id from /v1/inspect/tool, so the action's receipt links the two.
+    call_id: Optional[str] = Field(None, max_length=64)
 
 
 class RecallPayload(BaseModel):
@@ -123,6 +137,8 @@ class RecallPayload(BaseModel):
     until: Optional[float] = None
     tainted_only: bool = False
     principal_prefix: str = ""
+    # One payee (UPI id or account) found to be a scam: recall its grants whichever version made them.
+    beneficiary: Optional[str] = Field(None, max_length=200)
     include_verified: bool = False
     dry_run: bool = True
 
@@ -351,6 +367,8 @@ def create_app(
         ctx = firewall.session(session_id=payload.session_id, principal=principal)
         if payload.agent_version:
             ctx.metadata["agent_version"] = payload.agent_version
+        if payload.customer is not None:
+            ctx.metadata["customer"] = dict(payload.customer)
         with firewall.session_lock(ctx.session_id):
             decision = firewall.inspect(
                 tool=payload.tool,
@@ -584,7 +602,51 @@ def create_app(
         Tools with ``require_readback`` then run only if they match it (amount, payee, account).
         """
         _require_auth(authorization, x_api_key)
-        return firewall.record_readback(session_id, payload.text)
+        return firewall.record_readback(session_id, payload.text, evidence=payload.evidence)
+
+    @app.post("/v1/events")
+    async def record_event(
+        payload: EventPayload,
+        authorization: Optional[str] = Header(None),
+        x_api_key: Optional[str] = Header(None),
+    ) -> Dict[str, Any]:
+        """Record that something happened for a customer, e.g. the Key Fact Statement was read
+        (``{"name": "kfs_read", "data": {"amount": 300000, "text_sha256": "..."}}``). Tools with
+        ``conditions`` in the policy check these."""
+        _require_auth(authorization, x_api_key)
+        try:
+            return firewall.record_event(payload.principal_id, payload.name, payload.data,
+                                         session_id=payload.session_id, source="agent")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/v1/events")
+    async def list_events(
+        principal: str,
+        authorization: Optional[str] = Header(None),
+        x_api_key: Optional[str] = Header(None),
+    ) -> Dict[str, Any]:
+        """Events on record for one customer, newest first."""
+        _require_reviewer(authorization, x_api_key)
+        if firewall.events is None:
+            raise HTTPException(status_code=404, detail="No event ledger on this gateway.")
+        return {"principal": principal, "events": firewall.events.events(principal)}
+
+    @app.get("/v1/receipts/{call_id}")
+    async def action_receipt(
+        call_id: str,
+        authorization: Optional[str] = Header(None),
+        x_api_key: Optional[str] = Header(None),
+    ) -> Dict[str, Any]:
+        """Everything behind one action (disclosures, readback, decision, approval, execution), with
+        a verification result. Reads this instance's audit chain."""
+        _require_reviewer(authorization, x_api_key)
+        from ..receipt import verify_receipt
+        try:
+            receipt = firewall.receipt(call_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        return {"receipt": receipt, "verification": verify_receipt(receipt)}
 
     @app.get("/v1/sessions/{session_id}/scope")
     async def get_scope(
@@ -709,6 +771,10 @@ def create_app(
         if payload.agent_version:
             ctx.metadata["agent_version"] = payload.agent_version
         firewall.commit(tool=payload.tool, arguments=payload.arguments, ctx=ctx, reference=payload.reference)
+        firewall.audit.append("tool_call_committed", {
+            "tool": payload.tool, "session_id": ctx.session_id, "principal": ctx.principal.id,
+            "call_id": payload.call_id or "", "reference": payload.reference or "",
+            "agent_version": payload.agent_version or "", "at": time.time()})
         return {"status": "committed", "tool": payload.tool, "session_id": ctx.session_id}
 
     # ------------------------------------------------------- standing authority

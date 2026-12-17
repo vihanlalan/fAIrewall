@@ -91,6 +91,8 @@ class ApprovalRequest:
     # The learning case for this call (fairewall.learning), when one was opened.
     # The reviewer's decision here becomes its label.
     case_id: Optional[str] = None
+    # The inspected call this request holds (Decision.call_id), so its receipt can show the approval.
+    call_id: str = ""
     _fn: Optional[Callable[..., Any]] = field(default=None, repr=False, compare=False)
 
     @property
@@ -182,6 +184,7 @@ class ApprovalQueue:
             expires_at=(now + self.ttl_seconds) if self.ttl_seconds is not None else None,
             _fn=fn,
             case_id=decision.case_id,
+            call_id=decision.call_id,
         )
         with self._lock:
             self._expire_locked(now)
@@ -384,6 +387,7 @@ class ApprovalQueue:
     def _audit(self, event: str, req: ApprovalRequest, extra: Dict[str, Any]) -> None:
         self.firewall.audit.append(event, {
             "approval_id": req.id,
+            "call_id": req.call_id,
             "tool": req.tool,
             "session_id": req.session_id,
             "principal": req.principal_id,
