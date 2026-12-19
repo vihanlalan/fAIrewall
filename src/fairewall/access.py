@@ -21,6 +21,10 @@ and an ``access_denied`` record when it is refused. Those records are in the sam
 decisions, so a named key cannot read without leaving a trace and cannot remove the trace. If the
 record cannot be written, the request is refused.
 
+Responses to a named key without the ``pii:unmasked`` scope are passed through :func:`mask_view`:
+account numbers, VPAs, phone numbers, emails, Aadhaar, PAN, cards and customer names are masked.
+Only the copy sent back is masked; the stored records and their hashes are untouched.
+
 A key file looks like this; make one entry with :func:`new_key`::
 
     {"keys": [{"id": "k_acme", "identity": "vendor:acme-support",
@@ -41,7 +45,7 @@ import os
 import secrets
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
 # scope -> (which legacy key opened it before scopes existed, what it allows)
@@ -70,6 +74,9 @@ SCOPES: Dict[str, Tuple[str, str]] = {
     "authority:read": ("reviewer", "Read mandates and other standing authority agents created"),
     "authority:recall": ("reviewer", "Recall standing authority"),
     "access:read": ("reviewer", "Read the record of what named keys did"),
+    # Not an endpoint: without it, responses to a named key have customer identifiers masked.
+    # Both built-in keys have it, so their responses are unchanged.
+    "pii:unmasked": ("any", "See account numbers, VPAs, phone numbers and names unmasked"),
 }
 
 AGENT_SCOPES: FrozenSet[str] = frozenset(s for s, (k, _) in SCOPES.items() if k in ("agent", "any"))
@@ -288,7 +295,107 @@ def load_registry(*, agent_key: Optional[str], reviewer_key: Optional[str],
     return KeyRegistry(agent_key=agent_key, reviewer_key=reviewer_key, keys=keys, path=path)
 
 
+# ---------------------------------------------------------------------- masking
+#
+# The response view for a key without pii:unmasked. Two passes: fields whose name says they hold a
+# customer identifier are masked whole (keeping the last 4 characters, which is what a support
+# person matches on), and every other string goes through the egress PII redactor plus VPA and
+# bare account-number patterns. Bookkeeping fields (hashes, ids, timestamps) are left alone so the
+# vendor can still cite a record. Numbers are never touched (amounts, times, sequence numbers).
+
+import re as _re
+
+_VPA = _re.compile(r"(?<![\w.@-])[A-Za-z0-9._-]{2,256}@[A-Za-z][A-Za-z0-9]{1,63}(?![\w@-])")
+_ACCOUNT_NO = _re.compile(r"(?<![\w-])\d{9,18}(?![\w-])")
+_MASK_FIELDS = {
+    "account", "account_no", "account_number", "accounts", "to_account", "from_account",
+    "beneficiary", "beneficiary_account", "payee", "payee_id", "vpa", "upi", "upi_id", "payer_vpa",
+    "payee_vpa", "mobile", "phone", "email", "customer_name", "beneficiary_name", "payee_name",
+    "account_holder", "holder_name", "full_name", "aadhaar", "pan",
+}
+_KEEP_FIELDS = {
+    "hash", "prev_hash", "head", "seq", "request_id", "call_id", "case_id", "key_id", "id",
+    "session_id", "fingerprint", "timestamp", "at", "created_at", "decided_at", "expires_at",
+    "rule_id", "tool", "event", "action", "status", "scope", "endpoint", "identity",
+    "agent_version", "reference", "kind",
+}
+
+
+def _mask_whole(value: str) -> str:
+    v = value.strip()
+    if "@" in v:
+        return "[MASKED]@" + v.rsplit("@", 1)[1][:64]  # keep the bank handle, hide the person
+    if len(v) <= 4:
+        return "[MASKED]"
+    return "[MASKED ending %s]" % v[-4:]
+
+
+def _mask_text(text: str) -> str:
+    from .rules.egress import redact_pii
+    text = redact_pii(text)[0]
+    text = _VPA.sub(lambda m: "[MASKED:vpa]", text)
+    return _ACCOUNT_NO.sub(lambda m: "[MASKED ending %s]" % m.group(0)[-4:], text)
+
+
+def mask_view(obj: Any, _field: str = "") -> Any:
+    """A masked copy of a response body. Never call it on a stored record in place."""
+    if isinstance(obj, dict):
+        return {k: (v if str(k).lower() in _KEEP_FIELDS else mask_view(v, str(k).lower()))
+                for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [mask_view(v, _field) for v in obj]
+    if isinstance(obj, str):
+        if _field in _MASK_FIELDS:
+            return _mask_whole(obj)
+        return _mask_text(obj)
+    if _field in _MASK_FIELDS and isinstance(obj, int) and not isinstance(obj, bool) and obj > 99999999:
+        return _mask_whole(str(obj))  # an account number stored as a number
+    return obj
+
+
+def needs_masking(ident: "Identity") -> bool:
+    return not ident.can("pii:unmasked")
+
+
+# ------------------------------------------------------------------ key file management (CLI)
+
+def expiry(value: Optional[str], now: Optional[float] = None) -> Optional[str]:
+    """``90d``, ``12h``, ``30m`` or an ISO date with a time zone -> the ISO string to store."""
+    if not value:
+        return None
+    v = value.strip().lower()
+    units = {"d": 86400, "h": 3600, "m": 60}
+    if v[-1:] in units and v[:-1].isdigit():
+        when = (now if now is not None else time.time()) + int(v[:-1]) * units[v[-1]]
+        return _dt.datetime.fromtimestamp(when, _dt.timezone.utc).replace(microsecond=0).isoformat()
+    _when(value)  # raises AccessError with a clear message if it is not a usable date
+    return value
+
+
+def read_key_file(path: str) -> List[Dict[str, Any]]:
+    """The raw entries of a key file ([] if it does not exist yet). Validates them."""
+    if not os.path.exists(path):
+        return []
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    parse_keys(data)
+    return list(data.get("keys", []) if isinstance(data, dict) else data)
+
+
+def write_key_file(path: str, entries: List[Dict[str, Any]]) -> None:
+    """Validate, then replace the file in one step so a running gateway never reads half of it."""
+    parse_keys(entries)
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    tmp = os.path.join(folder, ".%s.%s.tmp" % (os.path.basename(path), secrets.token_hex(4)))
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"keys": entries}, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, path)
+
+
 OPEN = Identity(name="open", scopes=ALL_SCOPES, open=True)
 
 __all__ = ["SCOPES", "AGENT_SCOPES", "REVIEWER_SCOPES", "ALL_SCOPES", "AccessError", "AccessKey", "Identity",
-           "KeyRegistry", "load_registry", "new_key", "digest", "parse_keys", "OPEN"]
+           "KeyRegistry", "load_registry", "new_key", "digest", "parse_keys", "mask_view", "needs_masking",
+           "expiry", "read_key_file", "write_key_file", "OPEN"]

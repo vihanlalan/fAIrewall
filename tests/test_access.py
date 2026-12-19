@@ -197,7 +197,7 @@ def test_every_named_read_is_recorded_in_the_chain(vendor):
     (rec,) = _events(fw, "access")
     assert rec["identity"] == "vendor:acme-support" and rec["key_id"] == "k_acme"
     assert rec["scope"] == "approvals:read" and rec["endpoint"] == "GET /v1/approvals"
-    assert rec["params"] == {"status": "pending"} and rec["masked"] is False
+    assert rec["params"] == {"status": "pending"} and rec["masked"] is True  # no pii:unmasked
     assert fw.audit.verify().valid
     assert "fwk_" not in json.dumps(fw.audit.records())          # the secret never reaches the log
 
@@ -272,3 +272,114 @@ def test_the_bank_reads_the_access_log(tmp_path):
     only = c.get("/v1/access/log", params={"identity": "vendor:other"}, headers=REVIEWER).json()["records"]
     assert [r["identity"] for r in only] == ["vendor:other"]
     assert all(r["hash"] for r in log)
+
+
+# ------------------------------------------------------------------ phase 3: masking by scope
+
+from fairewall.access import mask_view  # noqa: E402
+
+OPEN_PAY = Policy.from_dict({"tools": {
+    "pay": {"allowed_args": ["to", "amount"], "require_human_approval": True},
+    "send": {"allowed_args": ["to_account", "payee", "amount", "note"]}}})
+SEND = {"tool": "send", "session_id": "s1", "arguments": {
+    "to_account": "123456789012", "payee": "ramesh.k@okhdfc", "amount": 500,
+    "note": "also call 9876543210"}}
+
+
+def test_mask_view_masks_identifiers_and_keeps_bookkeeping():
+    rec = {"seq": 7, "hash": "ab" * 32, "call_id": "c_1", "tool": "send", "timestamp": 1766140000.5,
+           "arguments": SEND["arguments"]}
+    out = mask_view(rec)
+    a = out["arguments"]
+    assert a["to_account"] == "[MASKED ending 9012]" and a["payee"] == "[MASKED]@okhdfc"
+    assert a["amount"] == 500 and "9876543210" not in a["note"]
+    assert {k: out[k] for k in ("seq", "hash", "call_id", "tool", "timestamp")} == \
+        {k: rec[k] for k in ("seq", "hash", "call_id", "tool", "timestamp")}
+    assert rec["arguments"]["to_account"] == "123456789012"         # the input is not changed
+    assert "[MASKED:vpa]" in mask_view({"note": "pay priya@ybl now"})["note"]
+    assert "8899" in mask_view({"note": "ref 445566778899"})["note"]
+
+
+def _held_and_run(fw, c):
+    held = c.post("/v1/inspect/tool", json={"tool": "pay", "session_id": "s0", "hold_for_approval": True,
+                                            "arguments": {"to": "ramesh.k@okhdfc", "amount": 1}},
+                  headers=AGENT).json()
+    d = c.post("/v1/inspect/tool", json=SEND, headers=AGENT).json()["decision"]
+    c.post("/v1/commit/tool", json={**SEND, "call_id": d["call_id"], "reference": "TX1"}, headers=AGENT)
+    return held["approval"]["id"], d["call_id"]
+
+
+def test_a_vendor_key_sees_masked_values_and_the_bank_sees_them_raw(tmp_path):
+    secret, e1 = new_key("vendor:acme", ["approvals:read", "receipts:read", "audit:read"], key_id="k1")
+    raw, e2 = new_key("vendor:trusted", ["approvals:read", "pii:unmasked"], key_id="k2")
+    fw = Firewall(OPEN_PAY)
+    c = TestClient(create_app(firewall=fw, api_key="agent-key", reviewer_api_key="review-key",
+                              access_keys=_keyfile(tmp_path, e1, e2)))
+    rid, call_id = _held_and_run(fw, c)
+    vendor = {"x-api-key": secret}
+
+    body = json.dumps(c.get("/v1/approvals", headers=vendor).json())
+    assert "ramesh.k" not in body and "[MASKED:vpa]" in body
+    assert "ramesh.k@okhdfc" in json.dumps(c.get("/v1/approvals", headers=REVIEWER).json())
+    assert "ramesh.k@okhdfc" in json.dumps(c.get("/v1/approvals", headers={"x-api-key": raw}).json())
+
+    masked = c.get("/v1/receipts/" + call_id, headers=vendor).json()
+    text = json.dumps(masked["receipt"])
+    assert "123456789012" not in text and "9876543210" not in text and "ramesh.k" not in text
+    assert masked["masked"] is True
+    # The receipt is verified on the stored records, so masking never breaks verification.
+    assert masked["verification"]["valid"]
+    full = c.get("/v1/receipts/" + call_id, headers=REVIEWER).json()
+    assert "123456789012" in json.dumps(full["receipt"]) and full["masked"] is False
+    assert [r["hash"] for r in masked["receipt"]["records"]] == [r["hash"] for r in full["receipt"]["records"]]
+
+    # Stored records are untouched and the chain still verifies.
+    assert any("123456789012" in json.dumps(r) for r in fw.audit.records())
+    assert c.get("/v1/audit/verify", headers=REVIEWER).json()["valid"]
+    log = c.get("/v1/access/log", headers=REVIEWER).json()["records"]
+    assert {(r["identity"], r["masked"]) for r in log} == {("vendor:acme", True), ("vendor:trusted", False)}
+
+
+def test_built_in_keys_are_never_masked():
+    fw = Firewall(OPEN_PAY)
+    c = TestClient(create_app(firewall=fw, api_key="agent-key", reviewer_api_key="review-key"))
+    rid, _ = _held_and_run(fw, c)
+    assert "ramesh.k@okhdfc" in json.dumps(c.get("/v1/approvals/" + rid, headers=AGENT).json())
+
+
+# ------------------------------------------------------------------ phase 4: the key CLI
+
+from fairewall.cli import main as cli_main  # noqa: E402
+
+
+def test_cli_add_list_revoke_against_a_running_gateway(tmp_path, capsys):
+    path = str(tmp_path / "keys.json")
+    assert cli_main(["key", "add", "--file", path, "--identity", "vendor:acme", "--scope", "approvals:read",
+                     "--expires", "30d", "--id", "k1", "--note", "ticket 42"]) == 0
+    secret = capsys.readouterr().out.strip()
+    assert secret.startswith("fwk_") and secret not in open(path, encoding="utf-8").read()
+    fw, c = _app(path)
+    c.app.state.access_registry.reload_s = 0               # check the file on every request
+    vendor = {"x-api-key": secret}
+    assert c.get("/v1/approvals", headers=vendor).status_code == 200
+    assert cli_main(["key", "list", "--file", path, "--json"]) == 0
+    (row,) = json.loads(capsys.readouterr().out)
+    assert row["id"] == "k1" and row["scopes"] == ["approvals:read"] and not row["expired"]
+    assert cli_main(["key", "revoke", "k1", "--file", path]) == 0
+    later = time.time() + 5
+    os.utime(path, (later, later))                         # coarse file clocks: make the change visible
+    assert c.get("/v1/approvals", headers=vendor).status_code == 401
+    assert cli_main(["key", "revoke", "k1", "--file", path]) == 1
+
+
+def test_cli_pii_unmasked_and_bad_input(tmp_path, capsys):
+    path = str(tmp_path / "keys.json")
+    assert cli_main(["key", "add", "--file", path, "--identity", "vendor:a", "--scope", "audit:read",
+                     "--pii-unmasked"]) == 0
+    capsys.readouterr()
+    assert json.load(open(path, encoding="utf-8"))["keys"][0]["scopes"] == ["audit:read", "pii:unmasked"]
+    assert cli_main(["key", "add", "--file", path, "--identity", "vendor:a", "--scope", "nope"]) == 1
+    assert cli_main(["key", "add", "--file", path, "--identity", "reviewer", "--scope", "audit:read"]) == 1
+    assert cli_main(["key", "add", "--file", path, "--identity", "vendor:a", "--scope", "audit:read",
+                     "--expires", "2027-01-01T00:00:00"]) == 1           # no time zone
+    assert len(json.load(open(path, encoding="utf-8"))["keys"]) == 1     # refused adds wrote nothing

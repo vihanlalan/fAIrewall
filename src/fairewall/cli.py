@@ -534,6 +534,76 @@ def cmd_control_plane(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_key(args: argparse.Namespace) -> int:
+    """Named, scoped gateway keys: add, list, revoke, scopes."""
+    from . import access
+
+    if args.key_command == "scopes":
+        for name, (_, text) in sorted(access.SCOPES.items()):
+            print("%-20s %s" % (name, text))
+        return 0
+    path = args.file or os.environ.get("FAIREWALL_ACCESS_KEYS")
+    if not path:
+        print("Give --file or set FAIREWALL_ACCESS_KEYS to the key file the gateway reads.", file=sys.stderr)
+        return 2
+    try:
+        entries = access.read_key_file(path)
+        if args.key_command == "add":
+            scopes = list(args.scope or [])
+            if args.pii_unmasked:
+                scopes.append("pii:unmasked")
+            if not scopes:
+                print("Give at least one --scope (see `fairewall key scopes`).", file=sys.stderr)
+                return 2
+            if args.id and any(e.get("id") == args.id for e in entries):
+                print("A key with id %s already exists." % args.id, file=sys.stderr)
+                return 1
+            secret, entry = access.new_key(args.identity, scopes, key_id=args.id,
+                                           expires_at=access.expiry(args.expires), note=args.note or "")
+            access.write_key_file(path, entries + [entry])
+            print("Added %s for %s: %s" % (entry["id"], entry["identity"], ", ".join(entry["scopes"])),
+                  file=sys.stderr)
+            if entry.get("expires_at"):
+                print("Expires %s" % entry["expires_at"], file=sys.stderr)
+            print("This is the only time the key is shown. Only its hash is stored in %s." % path,
+                  file=sys.stderr)
+            print(secret)
+            return 0
+        if args.key_command == "list":
+            keys = access.parse_keys(entries)
+            if args.json:
+                print(json.dumps([{"id": k.id, "identity": k.identity, "scopes": sorted(k.scopes),
+                                   "expires_at": k.expires_at, "expired": k.expired(), "note": k.note}
+                                  for k in keys], indent=2))
+                return 0
+            if not keys:
+                print("No named keys in %s." % path)
+            for k in keys:
+                state = "EXPIRED" if k.expired() else ("expires %s" % _iso(k.expires_at) if k.expires_at
+                                                       else "no expiry")
+                print("%-14s %-28s %-34s %s" % (k.id, k.identity, state, ",".join(sorted(k.scopes))))
+                if k.note:
+                    print("%14s %s" % ("", k.note))
+            return 0
+        if args.key_command == "revoke":
+            left = [e for e in entries if e.get("id") != args.key_id]
+            if len(left) == len(entries):
+                print("No key with id %s in %s." % (args.key_id, path), file=sys.stderr)
+                return 1
+            access.write_key_file(path, left)
+            print("Revoked %s. A running gateway stops accepting it within a few seconds." % args.key_id)
+            return 0
+    except (access.AccessError, ValueError, OSError) as exc:
+        print("Key file error: %s" % exc, file=sys.stderr)
+        return 1
+    return 2
+
+
+def _iso(ts: float) -> str:
+    import datetime as _dt
+    return _dt.datetime.fromtimestamp(ts, _dt.timezone.utc).replace(microsecond=0).isoformat()
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="fairewall",
@@ -766,6 +836,31 @@ def main(argv: Optional[List[str]] = None) -> int:
     sp.add_argument("proof", help="Proof JSON from `fairewall anchor proof`")
     sp.add_argument("--rpc", help="EVM JSON-RPC URL to confirm the commitment on chain")
     p_an.set_defaults(func=cmd_anchor)
+
+    # key
+    p_key = subparsers.add_parser("key", help="Named, scoped gateway keys (each use is recorded "
+                                              "in the audit chain)")
+    key_sub = p_key.add_subparsers(dest="key_command", required=True)
+    for name, text in (("add", "Mint a key; prints it once and stores only its hash"),
+                       ("list", "List keys, their scopes and expiry"),
+                       ("revoke", "Remove a key; a running gateway drops it within seconds"),
+                       ("scopes", "List the scopes a key can have")):
+        sp = key_sub.add_parser(name, help=text)
+        if name != "scopes":
+            sp.add_argument("--file", help="Key file (or FAIREWALL_ACCESS_KEYS)")
+        if name == "add":
+            sp.add_argument("--identity", required=True, help="Who holds it, e.g. vendor:acme-support")
+            sp.add_argument("--scope", action="append", help="A scope to grant (repeatable)")
+            sp.add_argument("--pii-unmasked", action="store_true",
+                            help="Let this key see customer identifiers unmasked (off by default)")
+            sp.add_argument("--expires", help="90d, 12h, 30m or an ISO date with a time zone")
+            sp.add_argument("--id", help="Key id (default: random)")
+            sp.add_argument("--note", help="Why this key exists, e.g. a ticket number")
+        if name == "list":
+            sp.add_argument("--json", action="store_true", help="Print JSON")
+        if name == "revoke":
+            sp.add_argument("key_id", help="Id from `fairewall key list`")
+    p_key.set_defaults(func=cmd_key)
 
     # model-armor
     p_ex = subparsers.add_parser(

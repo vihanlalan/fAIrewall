@@ -15,7 +15,7 @@ try:
 except ImportError as exc:  # pragma: no cover
     raise ImportError("fAIrewall proxy requires `pip install fairewall[proxy]`") from exc
 
-from ..access import OPEN, SCOPES, Identity, load_registry
+from ..access import OPEN, SCOPES, Identity, load_registry, mask_view, needs_masking
 from ..approvals import ApprovalError, ApprovalQueue, ApprovalStatus, needs_human
 from ..audit import AuditLog
 from ..detectors import Detector
@@ -240,6 +240,7 @@ def create_app(
     # chain before it runs.
     registry = load_registry(agent_key=effective_api_key, reviewer_key=effective_reviewer_key,
                              path=access_keys)
+    app.state.access_registry = registry  # for operators and tests; holds hashes, never keys
     log_builtin = (log_all_access if log_all_access is not None else
                    os.environ.get("FAIREWALL_LOG_ALL_ACCESS", "").lower() in ("1", "true", "yes"))
     _HOT_PATH = {"inspect", "commit"}
@@ -255,7 +256,12 @@ def create_app(
             "scope": scope, "endpoint": endpoint,
             "params": {k: (v if isinstance(v, (bool, int, float)) or v is None else str(v)[:200])
                        for k, v in params.items()},
-            "masked": False, "at": time.time()})
+            "masked": needs_masking(ident), "at": time.time()})
+
+    def _view(ident: Identity, body: Any) -> Any:
+        """What this caller may see: customer identifiers masked unless it has pii:unmasked.
+        Masks a copy; stored records and their hashes are never changed."""
+        return mask_view(body) if needs_masking(ident) else body
 
     def _gate(authorization: Optional[str], x_api_key: Optional[str], scope: str, endpoint: str, /,
               **params: Any) -> Identity:
@@ -350,7 +356,7 @@ def create_app(
         authorization: Optional[str] = Header(None),
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
-        ident = _gate(authorization, x_api_key, "inspect", "POST /v1/inspect/input")
+        _gate(authorization, x_api_key, "inspect", "POST /v1/inspect/input")
         try:
             trust = Trust(payload.trust.lower())
         except ValueError:
@@ -380,7 +386,7 @@ def create_app(
         authorization: Optional[str] = Header(None),
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
-        ident = _gate(authorization, x_api_key, "inspect", "POST /v1/inspect/tool")
+        _gate(authorization, x_api_key, "inspect", "POST /v1/inspect/tool")
         # The deployment's own name (Cloud Run sets K_SERVICE; elsewhere set FAIREWALL_GATEWAY_NAME).
         if service := os.environ.get("FAIREWALL_GATEWAY_NAME") or os.environ.get("K_SERVICE"):
             response.headers["X-Fairewall-Gateway"] = service
@@ -425,7 +431,7 @@ def create_app(
     ) -> Dict[str, Any]:
         """Screen a tool's output before the agent reads it. Pass the returned
         ``output`` to the agent: secrets in it are already redacted."""
-        ident = _gate(authorization, x_api_key, "inspect", "POST /v1/inspect/output")
+        _gate(authorization, x_api_key, "inspect", "POST /v1/inspect/output")
         ctx = firewall.session(session_id=payload.session_id)
         decision, output = firewall.inspect_output(payload.tool, payload.output, ctx=ctx)
         return {
@@ -453,7 +459,7 @@ def create_app(
                 raise HTTPException(
                     status_code=400,
                     detail="status_filter must be pending, approved, rejected or expired")
-        return {"approvals": [r.to_dict() for r in queue.list(wanted)]}
+        return _view(ident, {"approvals": [r.to_dict() for r in queue.list(wanted)]})
 
     @app.get("/v1/approvals/{request_id}")
     async def get_approval(
@@ -466,7 +472,7 @@ def create_app(
         req = queue.get(request_id)
         if req is None:
             raise HTTPException(status_code=404, detail="No approval request with that id")
-        return req.to_dict()
+        return _view(ident, req.to_dict())
 
     def _decide(request_id: str, payload: ReviewPayload, approve: bool) -> Dict[str, Any]:
         try:
@@ -488,7 +494,7 @@ def create_app(
         blocks comes back with status=rejected and decided_by=fairewall."""
         ident = _gate(authorization, x_api_key, "approvals:decide", "POST /v1/approvals/{request_id}/approve", request_id=request_id, reviewer=payload.reviewer)
         payload.reviewer = _as(ident, payload.reviewer)
-        return _decide(request_id, payload, approve=True)
+        return _view(ident, _decide(request_id, payload, approve=True))
 
     @app.post("/v1/approvals/{request_id}/reject")
     async def reject_endpoint(
@@ -499,7 +505,7 @@ def create_app(
     ) -> Dict[str, Any]:
         ident = _gate(authorization, x_api_key, "approvals:decide", "POST /v1/approvals/{request_id}/reject", request_id=request_id, reviewer=payload.reviewer)
         payload.reviewer = _as(ident, payload.reviewer)
-        return _decide(request_id, payload, approve=False)
+        return _view(ident, _decide(request_id, payload, approve=False))
 
     # --------------------------------------------------------------- learning
 
@@ -520,7 +526,7 @@ def create_app(
         """Threats waiting for a person (default), or ?status_filter=labeled|revoked|expired|all."""
         ident = _gate(authorization, x_api_key, "learning:read", "GET /v1/learning/cases", status=status_filter, limit=limit)
         wanted = None if (status_filter or "").lower() == "all" else status_filter
-        return {"cases": _memory().cases(wanted, limit)}
+        return _view(ident, {"cases": _memory().cases(wanted, limit)})
 
     @app.get("/v1/learning/cases/{case_id}")
     async def learning_case(
@@ -531,7 +537,7 @@ def create_app(
         ident = _gate(authorization, x_api_key, "learning:read", "GET /v1/learning/cases/{case_id}", case_id=case_id)
         from ..learning import LearningError
         try:
-            return _memory().get(case_id).view()
+            return _view(ident, _memory().get(case_id).view())
         except LearningError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
 
@@ -547,8 +553,8 @@ def create_app(
         payload.reviewer = _as(ident, payload.reviewer)
         from ..learning import LearningError
         try:
-            return _memory().label(case_id, payload.verdict, payload.reviewer, payload.note,
-                                   via="gateway")
+            return _view(ident, _memory().label(case_id, payload.verdict, payload.reviewer, payload.note,
+                                                via="gateway"))
         except LearningError as exc:
             raise HTTPException(status_code=404 if "No case" in str(exc) else 409, detail=str(exc))
 
@@ -564,7 +570,7 @@ def create_app(
         payload.reviewer = _as(ident, payload.reviewer)
         from ..learning import LearningError
         try:
-            return _memory().revoke(case_id, payload.reviewer, payload.reason)
+            return _view(ident, _memory().revoke(case_id, payload.reviewer, payload.reason))
         except LearningError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
 
@@ -573,7 +579,7 @@ def create_app(
         authorization: Optional[str] = Header(None),
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
-        ident = _gate(authorization, x_api_key, "learning:stats", "GET /v1/learning/stats")
+        _gate(authorization, x_api_key, "learning:stats", "GET /v1/learning/stats")
         return _memory().stats()
 
     @app.get("/v1/sources")
@@ -586,7 +592,7 @@ def create_app(
         sampler = getattr(firewall, "sampler", None)
         if sampler is None:
             raise HTTPException(status_code=404, detail="Source sampling is off.")
-        return {"sources": sampler.list()}
+        return _view(ident, {"sources": sampler.list()})
 
     # ------------------------------------------------- run scope, canaries, baseline
 
@@ -623,7 +629,7 @@ def create_app(
 
         Tools with ``require_readback`` then run only if they match it (amount, payee, account).
         """
-        ident = _gate(authorization, x_api_key, "inspect", "POST /v1/sessions/{session_id}/readback")
+        _gate(authorization, x_api_key, "inspect", "POST /v1/sessions/{session_id}/readback")
         return firewall.record_readback(session_id, payload.text, evidence=payload.evidence)
 
     @app.post("/v1/events")
@@ -635,7 +641,7 @@ def create_app(
         """Record that something happened for a customer, e.g. the Key Fact Statement was read
         (``{"name": "kfs_read", "data": {"amount": 300000, "text_sha256": "..."}}``). Tools with
         ``conditions`` in the policy check these."""
-        ident = _gate(authorization, x_api_key, "inspect", "POST /v1/events")
+        _gate(authorization, x_api_key, "inspect", "POST /v1/events")
         try:
             return firewall.record_event(payload.principal_id, payload.name, payload.data,
                                          session_id=payload.session_id, source="agent")
@@ -652,7 +658,7 @@ def create_app(
         ident = _gate(authorization, x_api_key, "events:read", "GET /v1/events", principal=principal)
         if firewall.events is None:
             raise HTTPException(status_code=404, detail="No event ledger on this gateway.")
-        return {"principal": principal, "events": firewall.events.events(principal)}
+        return _view(ident, {"principal": principal, "events": firewall.events.events(principal)})
 
     @app.get("/v1/receipts/{call_id}")
     async def action_receipt(
@@ -668,7 +674,9 @@ def create_app(
             receipt = firewall.receipt(call_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
-        return {"receipt": receipt, "verification": verify_receipt(receipt)}
+        # Verified on the stored receipt; only the copy sent back is masked.
+        return {"receipt": _view(ident, receipt), "verification": verify_receipt(receipt),
+                "masked": needs_masking(ident)}
 
     @app.get("/v1/sessions/{session_id}/scope")
     async def get_scope(
@@ -676,7 +684,7 @@ def create_app(
         authorization: Optional[str] = Header(None),
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
-        ident = _gate(authorization, x_api_key, "scope:read", "GET /v1/sessions/{session_id}/scope", session_id=session_id)
+        _gate(authorization, x_api_key, "scope:read", "GET /v1/sessions/{session_id}/scope", session_id=session_id)
         return {"session_id": session_id, "scope": firewall.get_scope(session_id)}
 
     @app.post("/v1/canaries")
@@ -704,7 +712,7 @@ def create_app(
         ident = _gate(authorization, x_api_key, "canaries:manage", "GET /v1/canaries")
         if getattr(firewall, "canaries", None) is None:
             raise HTTPException(status_code=404, detail="Canaries are off. Start with --canaries.")
-        return {"canaries": firewall.canaries.list()}
+        return _view(ident, {"canaries": firewall.canaries.list()})
 
     @app.get("/v1/baseline/{principal}")
     async def baseline_profile(
@@ -716,7 +724,7 @@ def create_app(
         ident = _gate(authorization, x_api_key, "baseline:read", "GET /v1/baseline/{principal}", principal=principal)
         if getattr(firewall, "baseline", None) is None:
             raise HTTPException(status_code=404, detail="The action baseline is off. Start with --action-baseline.")
-        return firewall.baseline.profile(principal)
+        return _view(ident, firewall.baseline.profile(principal))
 
     @app.post("/v1/baseline/{principal}")
     async def baseline_seed(
@@ -746,7 +754,7 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """Active freezes. Readable with the agent key or the reviewer key."""
-        ident = _gate(authorization, x_api_key, "killswitch:read", "GET /v1/killswitch")
+        _gate(authorization, x_api_key, "killswitch:read", "GET /v1/killswitch")
         active = firewall.freezes()
         return {"frozen": bool(active), "freezes": active,
                 "persistent": bool(firewall._kill_switch_path)}
@@ -792,7 +800,7 @@ def create_app(
         authorization: Optional[str] = Header(None),
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
-        ident = _gate(authorization, x_api_key, "commit", "POST /v1/commit/tool")
+        _gate(authorization, x_api_key, "commit", "POST /v1/commit/tool")
         ctx = firewall.session(session_id=payload.session_id)
         if payload.agent_version:
             ctx.metadata["agent_version"] = payload.agent_version
@@ -825,7 +833,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="No authority ledger on this gateway.")
         grants = firewall.authority.grants(status=None if status_ == "all" else status_,
                                            principal=principal, agent_version=agent_version, limit=1000)
-        return {"grants": _json_safe(grants)}
+        return _view(ident, {"grants": _json_safe(grants)})
 
     @app.post("/v1/authority/recall")
     async def authority_recall(
@@ -846,7 +854,7 @@ def create_app(
             out = firewall.recall(**payload.model_dump())
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        return {k: (_json_safe(v) if isinstance(v, list) else v) for k, v in out.items()}
+        return _view(ident, {k: (_json_safe(v) if isinstance(v, list) else v) for k, v in out.items()})
 
     # ---------------------------------------------------------------- console
 
@@ -877,7 +885,7 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """The active policy, as JSON, with its fingerprint."""
-        ident = _gate(authorization, x_api_key, "policy:read", "GET /v1/policy")
+        _gate(authorization, x_api_key, "policy:read", "GET /v1/policy")
         return {"fingerprint": firewall.policy.fingerprint(), "policy": firewall.policy.to_dict()}
 
     @app.get("/v1/audit/recent")
@@ -898,7 +906,7 @@ def create_app(
             "findings": [{"rule_id": f.get("rule_id"), "action": f.get("action"),
                           "message": f.get("message")} for f in (r.get("findings") or [])],
         } for r in reversed(tail)]
-        return {"records": rows, "total": len(records), "head": firewall.audit.head}
+        return _view(ident, {"records": rows, "total": len(records), "head": firewall.audit.head})
 
     @app.get("/v1/access/log")
     async def access_log(
@@ -908,20 +916,21 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """What named keys did, newest first, including refusals. ``?identity=vendor:acme`` for one."""
-        _gate(authorization, x_api_key, "access:read", "GET /v1/access/log", identity=identity, limit=limit)
+        ident = _gate(authorization, x_api_key, "access:read", "GET /v1/access/log", identity=identity, limit=limit)
         rows = [r for r in firewall.audit.records() if r.get("event") in ("access", "access_denied")
                 and (identity is None or r.get("identity") == identity)]
         rows = rows[-max(1, min(limit, 2000)):]
-        return {"records": [{k: r.get(k) for k in ("seq", "event", "identity", "key_id", "scope", "endpoint",
-                                                   "params", "at", "hash")} for r in reversed(rows)],
-                "total": len(rows)}
+        return _view(ident, {"records": [{k: r.get(k) for k in ("seq", "event", "identity", "key_id", "scope",
+                                                                "endpoint", "params", "masked", "at", "hash")}
+                                         for r in reversed(rows)],
+                             "total": len(rows)})
 
     @app.get("/v1/audit/verify")
     async def verify_audit_endpoint(
         authorization: Optional[str] = Header(None),
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
-        ident = _gate(authorization, x_api_key, "audit:read", "GET /v1/audit/verify")
+        _gate(authorization, x_api_key, "audit:read", "GET /v1/audit/verify")
         verification = firewall.audit.verify()
         return {
             "valid": verification.valid,

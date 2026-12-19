@@ -159,3 +159,44 @@ refused. `GET /v1/authority/grants` lists live grants. The gateway does not call
 banking itself: in Python, `Firewall.recall(..., revoke=your_revoke_fn)` revokes directly and
 reports any that failed. With `--database`, the ledger lives in the shared database, so every
 instance records to it and a restart forgets nothing.
+
+## Giving a vendor scoped, logged access
+
+The agent key and the reviewer key are for your own systems and staff. When someone else needs a
+look, for example the agent vendor's support team reading held calls, give them a named key with
+only the scopes they need. Every request it makes is written to the audit chain before it runs,
+and so is every refusal.
+
+```bash
+export FAIREWALL_ACCESS_KEYS=/etc/fairewall/keys.json     # the gateway reads the same file
+
+# Prints the key once; the file stores only its SHA-256 hash.
+fairewall key add --identity vendor:acme-support --scope approvals:read --scope learning:read \
+    --scope receipts:read --expires 30d --note "ticket 4821"
+
+fairewall key list
+fairewall key revoke k_1a2b3c4d                         # a running gateway drops it within ~5 s
+fairewall key scopes                                    # every scope and what it opens
+```
+
+What a named key gets:
+
+- **Only its scopes.** Anything else is a 403, recorded as `access_denied`. Once a key file is
+  set, no endpoint is open without a key.
+- **Masked customer data.** Account numbers, VPAs, phone numbers, emails, Aadhaar, PAN, cards
+  and customer names come back masked (`[MASKED ending 9012]`, `[MASKED]@okhdfc`). Grant
+  `--pii-unmasked` only if they really need raw values. Only the response is masked: stored
+  records, hashes and receipt verification are unchanged. The two built-in keys are never masked.
+- **Its own name on decisions.** A named key with `approvals:decide` is recorded as the decider
+  under its identity, whatever reviewer name it sends.
+- **No access without a record.** If the access record cannot be written, the request is refused
+  with a 503.
+
+See what each key did, newest first (reviewer key, or any key with `access:read`):
+
+```bash
+curl -H "X-API-Key: $REVIEWER_KEY" "http://fairewall:8000/v1/access/log?identity=vendor:acme-support"
+```
+
+Set `FAIREWALL_LOG_ALL_ACCESS=1` to record reads by the built-in keys too. Inspect and commit
+calls are never written as access records, because they are already in the chain as decisions.
