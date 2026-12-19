@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hmac
 import json
 import os
 import time
@@ -16,6 +15,7 @@ try:
 except ImportError as exc:  # pragma: no cover
     raise ImportError("fAIrewall proxy requires `pip install fairewall[proxy]`") from exc
 
+from ..access import OPEN, SCOPES, Identity, load_registry
 from ..approvals import ApprovalError, ApprovalQueue, ApprovalStatus, needs_human
 from ..audit import AuditLog
 from ..detectors import Detector
@@ -159,6 +159,8 @@ def create_app(
     database: Optional[str] = None,
     action_baseline: Optional[str] = None,
     canaries: Optional[bool] = None,
+    access_keys: Optional[str] = None,
+    log_all_access: Optional[bool] = None,
 ) -> FastAPI:
     """Create a FastAPI application with firewall enforcement.
 
@@ -189,6 +191,14 @@ def create_app(
             SQLite file or postgresql:// URL (falls back to
             ``FAIREWALL_DATABASE_URL``). Sessions, freezes, held approvals,
             the audit chain and learning then live there (see fairewall.state).
+        access_keys: A JSON file of named, scoped keys (falls back to
+            ``FAIREWALL_ACCESS_KEYS``), for letting someone in with less than the
+            reviewer key, such as a vendor's support team. Everything a named
+            key does outside inspect/commit is recorded in the audit chain, and
+            ``GET /v1/access/log`` shows it (see fairewall.access).
+        log_all_access: Also record what the agent and reviewer keys read
+            (falls back to ``FAIREWALL_LOG_ALL_ACCESS``). Off by default: the
+            console polls the audit feed, and the bank's own keys are its own.
     """
     if firewall is None:
         from ..state import build_gateway_firewall
@@ -216,25 +226,6 @@ def create_app(
 
     # ---------------------------------------------------------------------- auth
 
-    def _supplied_key(authorization: Optional[str], x_api_key: Optional[str]) -> Optional[str]:
-        bearer = None
-        if authorization:
-            parts = authorization.split(" ", 1)
-            if len(parts) == 2 and parts[0].lower() == "bearer":
-                bearer = parts[1]
-        return bearer or x_api_key
-
-    def _key_matches(supplied: Any, expected: Optional[str]) -> bool:
-        """``supplied`` may be one key or several candidates (bearer and X-API-Key).
-
-        Behind Cloud Run's IAM, Authorization carries Google's identity token,
-        so the fAIrewall key arrives in X-API-Key: either header may hold it.
-        """
-        if not expected:
-            return False
-        candidates = supplied if isinstance(supplied, (list, tuple)) else [supplied]
-        return any(c and hmac.compare_digest(c, expected) for c in candidates)
-
     def _candidates(authorization: Optional[str], x_api_key: Optional[str]) -> List[Optional[str]]:
         bearer = None
         if authorization:
@@ -243,38 +234,68 @@ def create_app(
                 bearer = parts[1]
         return [bearer, x_api_key]
 
-    def _require_reviewer(authorization: Optional[str], x_api_key: Optional[str]) -> None:
-        """Raise HTTP 401 unless the caller holds the reviewer key."""
-        if not effective_reviewer_key:
-            return  # no key configured: open access (local dev)
-        if not _key_matches(_candidates(authorization, x_api_key), effective_reviewer_key):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Reviewer key required. Supply via 'Authorization: Bearer <key>' "
-                       "or 'X-API-Key: <key>'.",
-            )
+    # Every key resolves to an identity with scopes (fairewall.access). The agent key and the
+    # reviewer key keep exactly the access they had; named keys from FAIREWALL_ACCESS_KEYS get what
+    # the bank scoped them to, and everything they do outside inspect/commit is written to the audit
+    # chain before it runs.
+    registry = load_registry(agent_key=effective_api_key, reviewer_key=effective_reviewer_key,
+                             path=access_keys)
+    log_builtin = (log_all_access if log_all_access is not None else
+                   os.environ.get("FAIREWALL_LOG_ALL_ACCESS", "").lower() in ("1", "true", "yes"))
+    _HOT_PATH = {"inspect", "commit"}
+    _LEGACY_401 = {
+        "agent": "Invalid or missing API key. Supply via 'Authorization: Bearer <key>' or 'X-API-Key: <key>'.",
+        "reviewer": "Reviewer key required. Supply via 'Authorization: Bearer <key>' or 'X-API-Key: <key>'.",
+        "any": "Invalid or missing API key.",
+    }
 
-    def _require_any_key(authorization: Optional[str], x_api_key: Optional[str]) -> None:
-        """Raise HTTP 401 unless the caller holds the agent key or the reviewer key."""
-        if not (effective_api_key or effective_reviewer_key):
-            return
-        supplied = _candidates(authorization, x_api_key)
-        if not (_key_matches(supplied, effective_api_key)
-                or _key_matches(supplied, effective_reviewer_key)):
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
-                                detail="Invalid or missing API key.")
+    def _record_access(event: str, ident: Identity, scope: str, endpoint: str, params: Dict[str, Any]) -> None:
+        firewall.audit.append(event, {
+            "tool": "access", "identity": ident.name, "key_id": ident.key_id, "named_key": ident.named,
+            "scope": scope, "endpoint": endpoint,
+            "params": {k: (v if isinstance(v, (bool, int, float)) or v is None else str(v)[:200])
+                       for k, v in params.items()},
+            "masked": False, "at": time.time()})
 
-    def _require_auth(authorization: Optional[str], x_api_key: Optional[str]) -> None:
-        """Raise HTTP 401 if the request does not carry a valid API key."""
-        if not effective_api_key:
-            return  # no key configured → open access (local dev)
-        supplied = _candidates(authorization, x_api_key)
-        if not _key_matches(supplied, effective_api_key):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or missing API key. Supply via 'Authorization: Bearer <key>' "
-                       "or 'X-API-Key: <key>'.",
-            )
+    def _gate(authorization: Optional[str], x_api_key: Optional[str], scope: str, endpoint: str, /,
+              **params: Any) -> Identity:
+        """Authenticate, check the scope, and record the access. Returns who is calling."""
+        if registry.legacy_open(scope):
+            return OPEN  # no key configured for this endpoint: local development
+        ident, expired = registry.resolve(_candidates(authorization, x_api_key))
+        if ident is None:
+            if expired is not None:
+                _try_record("access_denied", Identity(name=expired.identity, scopes=frozenset(),
+                                                      key_id=expired.id, named=True),
+                            scope, endpoint, dict(params, reason="expired"))
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="This key has expired.")
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_LEGACY_401[SCOPES[scope][0]])
+        if not ident.can(scope):
+            if not ident.named:  # the built-in keys answer exactly as they always did
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_LEGACY_401[SCOPES[scope][0]])
+            _try_record("access_denied", ident, scope, endpoint, dict(params, reason="scope"))
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail="This key does not have the %r scope." % scope)
+        if scope not in _HOT_PATH and (ident.named or log_builtin):
+            try:
+                _record_access("access", ident, scope, endpoint, params)
+            except Exception:
+                # The promise is that every access is on record: no record, no access.
+                raise HTTPException(status_code=503, detail="Could not record this access in the audit "
+                                    "log, so it was refused.")
+        return ident
+
+    def _as(ident: Identity, claimed: Any) -> Any:
+        """The name a decision is recorded under. A named key cannot act under someone else's name:
+        whatever the request body claims, its decisions are recorded as the key's identity (the claim
+        stays in the access record)."""
+        return ident.name if ident.named else claimed
+
+    def _try_record(event: str, ident: Identity, scope: str, endpoint: str, params: Dict[str, Any]) -> None:
+        try:
+            _record_access(event, ident, scope, endpoint, params)
+        except Exception:
+            pass  # a refusal stands whether or not it could be recorded
 
     def _control_status() -> Optional[Dict[str, Any]]:
         status_ = getattr(firewall, "control_status", None)
@@ -329,7 +350,7 @@ def create_app(
         authorization: Optional[str] = Header(None),
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
-        _require_auth(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "inspect", "POST /v1/inspect/input")
         try:
             trust = Trust(payload.trust.lower())
         except ValueError:
@@ -359,7 +380,7 @@ def create_app(
         authorization: Optional[str] = Header(None),
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
-        _require_auth(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "inspect", "POST /v1/inspect/tool")
         # The deployment's own name (Cloud Run sets K_SERVICE; elsewhere set FAIREWALL_GATEWAY_NAME).
         if service := os.environ.get("FAIREWALL_GATEWAY_NAME") or os.environ.get("K_SERVICE"):
             response.headers["X-Fairewall-Gateway"] = service
@@ -404,7 +425,7 @@ def create_app(
     ) -> Dict[str, Any]:
         """Screen a tool's output before the agent reads it. Pass the returned
         ``output`` to the agent: secrets in it are already redacted."""
-        _require_auth(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "inspect", "POST /v1/inspect/output")
         ctx = firewall.session(session_id=payload.session_id)
         decision, output = firewall.inspect_output(payload.tool, payload.output, ctx=ctx)
         return {
@@ -423,7 +444,7 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """List held calls for reviewers. ?status_filter=pending|approved|rejected|expired."""
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "approvals:read", "GET /v1/approvals", status=status_filter)
         wanted = None
         if status_filter:
             try:
@@ -441,7 +462,7 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """Poll one request. Agents (gateway key) and reviewers (reviewer key) may read."""
-        _require_any_key(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "approvals:poll", "GET /v1/approvals/{request_id}", request_id=request_id)
         req = queue.get(request_id)
         if req is None:
             raise HTTPException(status_code=404, detail="No approval request with that id")
@@ -465,7 +486,8 @@ def create_app(
     ) -> Dict[str, Any]:
         """Approve a held call. It is re-checked first; a call the policy now
         blocks comes back with status=rejected and decided_by=fairewall."""
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "approvals:decide", "POST /v1/approvals/{request_id}/approve", request_id=request_id, reviewer=payload.reviewer)
+        payload.reviewer = _as(ident, payload.reviewer)
         return _decide(request_id, payload, approve=True)
 
     @app.post("/v1/approvals/{request_id}/reject")
@@ -475,7 +497,8 @@ def create_app(
         authorization: Optional[str] = Header(None),
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "approvals:decide", "POST /v1/approvals/{request_id}/reject", request_id=request_id, reviewer=payload.reviewer)
+        payload.reviewer = _as(ident, payload.reviewer)
         return _decide(request_id, payload, approve=False)
 
     # --------------------------------------------------------------- learning
@@ -495,7 +518,7 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """Threats waiting for a person (default), or ?status_filter=labeled|revoked|expired|all."""
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "learning:read", "GET /v1/learning/cases", status=status_filter, limit=limit)
         wanted = None if (status_filter or "").lower() == "all" else status_filter
         return {"cases": _memory().cases(wanted, limit)}
 
@@ -505,7 +528,7 @@ def create_app(
         authorization: Optional[str] = Header(None),
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "learning:read", "GET /v1/learning/cases/{case_id}", case_id=case_id)
         from ..learning import LearningError
         try:
             return _memory().get(case_id).view()
@@ -520,7 +543,8 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """Teach fAIrewall: this content was malicious, or benign. Reviewer key only."""
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "learning:label", "POST /v1/learning/cases/{case_id}", case_id=case_id, verdict=payload.verdict, reviewer=payload.reviewer)
+        payload.reviewer = _as(ident, payload.reviewer)
         from ..learning import LearningError
         try:
             return _memory().label(case_id, payload.verdict, payload.reviewer, payload.note,
@@ -536,7 +560,8 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """Withdraw a wrong label; fAIrewall retrains without it."""
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "learning:label", "POST /v1/learning/cases/{case_id}/revoke", case_id=case_id, reviewer=payload.reviewer)
+        payload.reviewer = _as(ident, payload.reviewer)
         from ..learning import LearningError
         try:
             return _memory().revoke(case_id, payload.reviewer, payload.reason)
@@ -548,7 +573,7 @@ def create_app(
         authorization: Optional[str] = Header(None),
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
-        _require_any_key(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "learning:stats", "GET /v1/learning/stats")
         return _memory().stats()
 
     @app.get("/v1/sources")
@@ -557,18 +582,13 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """Content sources: status, earned stake and how often each is deep-checked."""
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "learning:read", "GET /v1/sources")
         sampler = getattr(firewall, "sampler", None)
         if sampler is None:
             raise HTTPException(status_code=404, detail="Source sampling is off.")
         return {"sources": sampler.list()}
 
     # ------------------------------------------------- run scope, canaries, baseline
-
-    def _is_reviewer(authorization: Optional[str], x_api_key: Optional[str]) -> bool:
-        if not effective_reviewer_key:
-            return True
-        return _key_matches(_candidates(authorization, x_api_key), effective_reviewer_key)
 
     @app.post("/v1/sessions/{session_id}/scope")
     async def set_scope(
@@ -581,12 +601,14 @@ def create_app(
 
         The agent key may only narrow a scope; widening one needs the reviewer key.
         """
-        _require_any_key(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "scope:set", "POST /v1/sessions/{session_id}/scope", session_id=session_id)
+        payload.by = _as(ident, payload.by)
         from ..rules.scope import ScopeError
         scope = payload.model_dump(exclude={"by"}, exclude_none=True)
         try:
-            return firewall.set_scope(session_id, scope, widen=_is_reviewer(authorization, x_api_key)
-                                      and effective_reviewer_key != effective_api_key, by=payload.by)
+            widen = ident.can("scope:widen") and (
+                ident.named or (ident.reviewer and effective_reviewer_key != effective_api_key))
+            return firewall.set_scope(session_id, scope, widen=widen, by=payload.by)
         except ScopeError as exc:
             raise HTTPException(status_code=403 if "reviewer" in str(exc) else 400, detail=str(exc))
 
@@ -601,7 +623,7 @@ def create_app(
 
         Tools with ``require_readback`` then run only if they match it (amount, payee, account).
         """
-        _require_auth(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "inspect", "POST /v1/sessions/{session_id}/readback")
         return firewall.record_readback(session_id, payload.text, evidence=payload.evidence)
 
     @app.post("/v1/events")
@@ -613,7 +635,7 @@ def create_app(
         """Record that something happened for a customer, e.g. the Key Fact Statement was read
         (``{"name": "kfs_read", "data": {"amount": 300000, "text_sha256": "..."}}``). Tools with
         ``conditions`` in the policy check these."""
-        _require_auth(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "inspect", "POST /v1/events")
         try:
             return firewall.record_event(payload.principal_id, payload.name, payload.data,
                                          session_id=payload.session_id, source="agent")
@@ -627,7 +649,7 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """Events on record for one customer, newest first."""
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "events:read", "GET /v1/events", principal=principal)
         if firewall.events is None:
             raise HTTPException(status_code=404, detail="No event ledger on this gateway.")
         return {"principal": principal, "events": firewall.events.events(principal)}
@@ -640,7 +662,7 @@ def create_app(
     ) -> Dict[str, Any]:
         """Everything behind one action (disclosures, readback, decision, approval, execution), with
         a verification result. Reads this instance's audit chain."""
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "receipts:read", "GET /v1/receipts/{call_id}", call_id=call_id)
         from ..receipt import verify_receipt
         try:
             receipt = firewall.receipt(call_id)
@@ -654,7 +676,7 @@ def create_app(
         authorization: Optional[str] = Header(None),
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
-        _require_any_key(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "scope:read", "GET /v1/sessions/{session_id}/scope", session_id=session_id)
         return {"session_id": session_id, "scope": firewall.get_scope(session_id)}
 
     @app.post("/v1/canaries")
@@ -664,7 +686,8 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """Create a decoy value to plant (reviewer key: the agent must never learn which values are decoys)."""
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "canaries:manage", "POST /v1/canaries", kind=payload.kind)
+        payload.issued_by = _as(ident, payload.issued_by)
         if getattr(firewall, "canaries", None) is None:
             raise HTTPException(status_code=404, detail="Canaries are off. Start with --canaries.")
         try:
@@ -678,7 +701,7 @@ def create_app(
         authorization: Optional[str] = Header(None),
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "canaries:manage", "GET /v1/canaries")
         if getattr(firewall, "canaries", None) is None:
             raise HTTPException(status_code=404, detail="Canaries are off. Start with --canaries.")
         return {"canaries": firewall.canaries.list()}
@@ -690,7 +713,7 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """What this agent normally does: tools, destinations, largest amounts."""
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "baseline:read", "GET /v1/baseline/{principal}", principal=principal)
         if getattr(firewall, "baseline", None) is None:
             raise HTTPException(status_code=404, detail="The action baseline is off. Start with --action-baseline.")
         return firewall.baseline.profile(principal)
@@ -703,7 +726,8 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """Onboarding: tell fAIrewall what this agent is meant to do, so it isn't held for it."""
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "baseline:write", "POST /v1/baseline/{principal}", principal=principal, tool=payload.tool, reviewer=payload.reviewer)
+        payload.reviewer = _as(ident, payload.reviewer)
         if getattr(firewall, "baseline", None) is None:
             raise HTTPException(status_code=404, detail="The action baseline is off. Start with --action-baseline.")
         try:
@@ -722,7 +746,7 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """Active freezes. Readable with the agent key or the reviewer key."""
-        _require_any_key(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "killswitch:read", "GET /v1/killswitch")
         active = firewall.freezes()
         return {"frozen": bool(active), "freezes": active,
                 "persistent": bool(firewall._kill_switch_path)}
@@ -735,7 +759,8 @@ def create_app(
     ) -> Dict[str, Any]:
         """Stop agents now. Either key may freeze: stopping is always safe, so an
         agent's own supervisor holding only the gateway key can pull the switch."""
-        _require_any_key(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "killswitch:freeze", "POST /v1/killswitch/freeze", scope=payload.scope, target=payload.target, by=payload.by)
+        payload.by = _as(ident, payload.by)
         try:
             record = firewall.freeze(payload.scope, payload.target, payload.reason, payload.by)
         except KillSwitchError as exc:
@@ -750,7 +775,8 @@ def create_app(
     ) -> Dict[str, Any]:
         """Lift a freeze. Needs the reviewer key, so an agent holding the gateway
         key cannot restart itself after an operator stopped it."""
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "killswitch:release", "POST /v1/killswitch/unfreeze", scope=payload.scope, target=payload.target, by=payload.by)
+        payload.by = _as(ident, payload.by)
         try:
             released = firewall.unfreeze(payload.scope, payload.target, payload.by)
         except KillSwitchError as exc:
@@ -766,7 +792,7 @@ def create_app(
         authorization: Optional[str] = Header(None),
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
-        _require_auth(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "commit", "POST /v1/commit/tool")
         ctx = firewall.session(session_id=payload.session_id)
         if payload.agent_version:
             ctx.metadata["agent_version"] = payload.agent_version
@@ -794,7 +820,7 @@ def create_app(
         """Standing authority (mandates, autopays) agents have created, with lineage.
 
         A worst case of null means open-ended (no bound on how often it can debit)."""
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "authority:read", "GET /v1/authority/grants", status=status_, principal=principal, agent_version=agent_version)
         if firewall.authority is None:
             raise HTTPException(status_code=404, detail="No authority ledger on this gateway.")
         grants = firewall.authority.grants(status=None if status_ == "all" else status_,
@@ -812,7 +838,8 @@ def create_app(
         The gateway cannot call your core banking itself: a recall marks the grants "recalled" and
         returns them, each with the bank's ``reference``, for your revoke job to action. Verified
         destinations are kept unless ``include_verified``."""
-        _require_reviewer(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "authority:recall", "POST /v1/authority/recall", by=payload.by, agent_version=payload.agent_version, beneficiary=payload.beneficiary, dry_run=payload.dry_run)
+        payload.by = _as(ident, payload.by)
         if firewall.authority is None:
             raise HTTPException(status_code=404, detail="No authority ledger on this gateway.")
         try:
@@ -837,7 +864,7 @@ def create_app(
     async def console_info() -> Dict[str, Any]:
         """What the console needs before login: is auth on, and is a reviewer key set."""
         return {
-            "auth_required": bool(effective_api_key),
+            "auth_required": bool(effective_api_key) or registry.configured,
             "separate_reviewer_key": bool(effective_reviewer_key)
             and effective_reviewer_key != effective_api_key,
             "shadow": firewall.shadow,
@@ -850,7 +877,7 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """The active policy, as JSON, with its fingerprint."""
-        _require_auth(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "policy:read", "GET /v1/policy")
         return {"fingerprint": firewall.policy.fingerprint(), "policy": firewall.policy.to_dict()}
 
     @app.get("/v1/audit/recent")
@@ -860,7 +887,7 @@ def create_app(
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
         """The newest audit records, newest first, for the live decision feed."""
-        _require_auth(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "audit:read", "GET /v1/audit/recent", limit=limit)
         records = firewall.audit.records()
         tail = records[-max(1, min(limit, 500)):]
         rows = [{
@@ -873,12 +900,28 @@ def create_app(
         } for r in reversed(tail)]
         return {"records": rows, "total": len(records), "head": firewall.audit.head}
 
+    @app.get("/v1/access/log")
+    async def access_log(
+        identity: Optional[str] = None,
+        limit: int = 200,
+        authorization: Optional[str] = Header(None),
+        x_api_key: Optional[str] = Header(None),
+    ) -> Dict[str, Any]:
+        """What named keys did, newest first, including refusals. ``?identity=vendor:acme`` for one."""
+        _gate(authorization, x_api_key, "access:read", "GET /v1/access/log", identity=identity, limit=limit)
+        rows = [r for r in firewall.audit.records() if r.get("event") in ("access", "access_denied")
+                and (identity is None or r.get("identity") == identity)]
+        rows = rows[-max(1, min(limit, 2000)):]
+        return {"records": [{k: r.get(k) for k in ("seq", "event", "identity", "key_id", "scope", "endpoint",
+                                                   "params", "at", "hash")} for r in reversed(rows)],
+                "total": len(rows)}
+
     @app.get("/v1/audit/verify")
     async def verify_audit_endpoint(
         authorization: Optional[str] = Header(None),
         x_api_key: Optional[str] = Header(None),
     ) -> Dict[str, Any]:
-        _require_auth(authorization, x_api_key)
+        ident = _gate(authorization, x_api_key, "audit:read", "GET /v1/audit/verify")
         verification = firewall.audit.verify()
         return {
             "valid": verification.valid,

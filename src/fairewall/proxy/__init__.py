@@ -26,6 +26,8 @@ def create_app(
     database: Optional[str] = None,
     action_baseline: Optional[str] = None,
     canaries: Optional[bool] = None,
+    access_keys: Optional[str] = None,
+    log_all_access: Optional[bool] = None,
 ):
     from .app import create_app as _create_app
     return _create_app(
@@ -44,6 +46,8 @@ def create_app(
         database=database,
         action_baseline=action_baseline,
         canaries=canaries,
+        access_keys=access_keys,
+        log_all_access=log_all_access,
     )
 
 
